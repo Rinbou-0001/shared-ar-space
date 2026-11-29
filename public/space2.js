@@ -1258,8 +1258,11 @@
     };
     _gridLightUni.uDirDir.value.copy(dirLight.position).normalize();
     // 線の色 + 面の local normal を受け取り、照明応答 shader を返す
-    function _makeGridLightMaterial(colorHex, normalLocal, useFloorPaintMask) {
+    function _makeGridLightMaterial(colorHex, normalLocal, useFloorPaintMask, fadeMode) {
+      // fadeMode: 'camera' (default) - カメラ XZ 距離ベース (歩くと視界が追従)
+      //           'origin'           - world 原点 (0,0,0) からの XZ 距離ベース (原点→床端で緩やかにフェード)
       const defines = useFloorPaintMask ? { USE_FLOOR_PAINT_MASK: 1 } : {};
+      if (fadeMode === 'origin') defines.FADE_MODE_ORIGIN = 1;
       const uniforms = {
         uAmbient:        _gridLightUni.uAmbient,
         uDirIntensity:   _gridLightUni.uDirIntensity,
@@ -1325,10 +1328,13 @@
             float ptContrib = diffPt * falloff * uPointIntensity;
             col += uPointColor * ptContrib;
             float alpha = 1.0;
-            // カメラ XZ 距離フェード (案 F-2)
-            vec2 dXZ = vWorldPos.xz - cameraPosition.xz;
-            float rCam = length(dXZ);
-            float fade = 1.0 - smoothstep(uFadeStart, uFadeEnd, rCam);
+            // フェード: 'camera' (カメラ XZ 距離) または 'origin' (world 原点 XZ 距離)
+            #ifdef FADE_MODE_ORIGIN
+              float rRef = length(vWorldPos.xz);
+            #else
+              float rRef = length(vWorldPos.xz - cameraPosition.xz);
+            #endif
+            float fade = 1.0 - smoothstep(uFadeStart, uFadeEnd, rRef);
             alpha *= fade;
             #ifdef USE_FLOOR_PAINT_MASK
               vec2 fuv = (vWorldPos.xz + vec2(uFieldHalf)) / (uFieldHalf * 2.0);
@@ -1380,19 +1386,56 @@
     //   AR passthrough 中は従来通り非表示に。
     //   floorPaintMask ON → 塗装された世界座標でグリッドの alpha を 0 にして塗りを上に見せる
 
+    // 床グリッドの fade: 原点 (0,0,0) からの XZ 距離で 0 → FIELD_HALF (100m) にかけて緩やかにフェード
+    //   fadeMode='origin' を指定してシェーダ側で origin 距離ベースに切替
     // 層 1: 10cm サブグリッド (2000 分割、薄灰色で 0.5px 相当の視覚的細さ)
     const subGrid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE * 10, 0xcccccc, 0xcccccc);
     if (subGrid.material) { try { subGrid.material.dispose(); } catch (_) {} }
-    subGrid.material = _makeGridLightMaterial(0xcccccc, new THREE.Vector3(0, 1, 0), true);
+    subGrid.material = _makeGridLightMaterial(0xcccccc, new THREE.Vector3(0, 1, 0), true, 'origin');
+    subGrid.material.uniforms.uFadeStart.value = 0.0;
+    subGrid.material.uniforms.uFadeEnd.value   = FIELD_HALF;
     subGrid.position.set(0, 0.012, 0);
     scene.add(subGrid);
 
     // 層 2: 1m グリッド (従来、1px 黒)
     const grid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE, 0x000000, 0x000000);
     if (grid.material) { try { grid.material.dispose(); } catch (_) {} }
-    grid.material = _makeGridLightMaterial(0x000000, new THREE.Vector3(0, 1, 0), true);
+    grid.material = _makeGridLightMaterial(0x000000, new THREE.Vector3(0, 1, 0), true, 'origin');
+    grid.material.uniforms.uFadeStart.value = 0.0;
+    grid.material.uniforms.uFadeEnd.value   = FIELD_HALF;
     grid.position.set(0, 0.015, 0);
     scene.add(grid);
+
+    // 太線 (層 3, 層 4) 用の fading 黒シェーダマテリアル
+    //   ・uFadeEnd = FIELD_HALF (100m) で 1.0 → 0.0 に smoothstep 減衰
+    //   ・light シェーダは不要なので最小限 (fragment で黒 + alpha のみ)
+    function _makeBlackFadingMaterial() {
+      return new THREE.ShaderMaterial({
+        side: THREE.DoubleSide,
+        transparent: true,
+        depthWrite: false,
+        uniforms: { uFadeEnd: { value: FIELD_HALF } },
+        vertexShader: `
+          varying vec3 vWorldPos;
+          void main() {
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          precision mediump float;
+          uniform float uFadeEnd;
+          varying vec3 vWorldPos;
+          void main() {
+            float rOrigin = length(vWorldPos.xz);
+            float fade = 1.0 - smoothstep(0.0, uFadeEnd, rOrigin);
+            if (fade < 0.01) discard;
+            gl_FragColor = vec4(0.0, 0.0, 0.0, fade);
+          }
+        `,
+      });
+    }
 
     // 層 3: 10m グリッド (3px 相当 = 1cm 幅の黒帯)
     //   X=±10,±20,...,±100 (10 本) と Z=±10,±20,...,±100 (10 本) の計 20 本
@@ -1400,7 +1443,7 @@
     const majorGrid = new THREE.Group();
     majorGrid.name = 'floor-grid-10m';
     const THICK10 = 0.01;        // 3px 相当 = 1cm
-    const majorMat = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, transparent: false });
+    const majorMat = _makeBlackFadingMaterial();
     for (let i = 10; i <= FIELD_HALF; i += 10) {
       for (const sign of [1, -1]) {
         // Z=sign*i の線 (X 方向に伸びる帯)
@@ -1421,7 +1464,7 @@
     const originCross = new THREE.Group();
     originCross.name = 'floor-origin-cross';
     const THICK_ORIGIN = 0.015;   // 5px 相当 = 1.5cm
-    const originMat = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide });
+    const originMat = _makeBlackFadingMaterial();
     // X 軸 (Z=0 の線、X 方向に伸びる)
     const xAxisBand = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_SIZE, THICK_ORIGIN), originMat);
     xAxisBand.rotation.x = -Math.PI / 2;
