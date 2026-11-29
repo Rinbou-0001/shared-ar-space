@@ -1331,10 +1331,13 @@
             // フェード: 'camera' (カメラ XZ 距離) または 'origin' (world 原点 XZ 距離)
             #ifdef FADE_MODE_ORIGIN
               float rRef = length(vWorldPos.xz);
+              // 線形補間: 原点から床端まで alpha を等速で減少
+              float fade = 1.0 - clamp((rRef - uFadeStart) / max(uFadeEnd - uFadeStart, 1e-4), 0.0, 1.0);
             #else
               float rRef = length(vWorldPos.xz - cameraPosition.xz);
+              // カメラモードは従来の smoothstep (壁/天井 grid が自然に見えるよう維持)
+              float fade = 1.0 - smoothstep(uFadeStart, uFadeEnd, rRef);
             #endif
-            float fade = 1.0 - smoothstep(uFadeStart, uFadeEnd, rRef);
             alpha *= fade;
             #ifdef USE_FLOOR_PAINT_MASK
               vec2 fuv = (vWorldPos.xz + vec2(uFieldHalf)) / (uFieldHalf * 2.0);
@@ -1429,7 +1432,8 @@
           varying vec3 vWorldPos;
           void main() {
             float rOrigin = length(vWorldPos.xz);
-            float fade = 1.0 - smoothstep(0.0, uFadeEnd, rOrigin);
+            // 線形補間: 原点から床端まで等速で alpha 減少
+            float fade = 1.0 - clamp(rOrigin / max(uFadeEnd, 1e-4), 0.0, 1.0);
             if (fade < 0.01) discard;
             gl_FragColor = vec4(0.0, 0.0, 0.0, fade);
           }
