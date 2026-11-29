@@ -1393,7 +1393,7 @@
     // 層 1: 10cm サブグリッド (薄灰 0.5px 相当、2000 分割)
     const subGrid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE * 10, 0xdddddd, 0xdddddd);
     subGrid.material.transparent = true;
-    subGrid.material.opacity = 1.0;
+    subGrid.material.opacity = 0.5;
     subGrid.material.depthWrite = false;
     subGrid.position.set(0, 0.012, 0);
     scene.add(subGrid);
@@ -1401,7 +1401,7 @@
     // 層 2: 1m グリッド (中灰、1px)
     const grid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE, 0x999999, 0x999999);
     grid.material.transparent = true;
-    grid.material.opacity = 1.0;
+    grid.material.opacity = 0.5;
     grid.material.depthWrite = false;
     grid.position.set(0, 0.015, 0);
     scene.add(grid);
@@ -1415,7 +1415,7 @@
       color: 0x555555,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 1.0,
+      opacity: 0.5,
       depthWrite: false,
     });
     for (let i = 10; i <= FIELD_HALF; i += 10) {
@@ -1440,7 +1440,7 @@
       color: 0x000000,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 1.0,
+      opacity: 0.5,
       depthWrite: false,
     });
     const xAxisBand = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_SIZE, THICK_ORIGIN), originMat);
