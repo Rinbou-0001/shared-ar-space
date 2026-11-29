@@ -1368,21 +1368,71 @@
     floor.receiveShadow = true;   // effect4 shadow 対応
     scene.add(floor);
 
-    // ===== モノクロ格子表示 (恒常) =====
-    //   タイル機能は廃止。1m グレー + 5m 濃グレー格子を常時表示する。
+    // ===== モノクロ格子表示 (4 層構造) =====
+    //   Three.js の LineBasicMaterial は linewidth が WebGL2/多くのブラウザで無視されるため、
+    //   太線 (5px / 3px) は PlaneGeometry 帯で world-space 幅を与えて確実な視認性を確保。
+    //   細線 (1px / 0.5px) は GridHelper で描画し、0.5px 相当は薄色で視覚的に細く見せる。
+    //   ・層 1: 10cm サブグリッド (薄灰 0.5px 相当)
+    //   ・層 2: 1m 1px グリッド (黒)
+    //   ・層 3: 10m 3px 太線 (黒帯 1cm 幅)
+    //   ・層 4: 原点クロス 5px (黒帯 1.5cm 幅、X 軸 + Z 軸の 2 本)
+    //   Y 位置は層ごとにわずかにずらして Z-fighting 回避。
     //   AR passthrough 中は従来通り非表示に。
-    // 床グリッド: 色 = 黒、1px、照明応答 ShaderMaterial (local normal +Y)
     //   floorPaintMask ON → 塗装された世界座標でグリッドの alpha を 0 にして塗りを上に見せる
+
+    // 層 1: 10cm サブグリッド (2000 分割、薄灰色で 0.5px 相当の視覚的細さ)
+    const subGrid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE * 10, 0xcccccc, 0xcccccc);
+    if (subGrid.material) { try { subGrid.material.dispose(); } catch (_) {} }
+    subGrid.material = _makeGridLightMaterial(0xcccccc, new THREE.Vector3(0, 1, 0), true);
+    subGrid.position.set(0, 0.012, 0);
+    scene.add(subGrid);
+
+    // 層 2: 1m グリッド (従来、1px 黒)
     const grid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE, 0x000000, 0x000000);
     if (grid.material) { try { grid.material.dispose(); } catch (_) {} }
     grid.material = _makeGridLightMaterial(0x000000, new THREE.Vector3(0, 1, 0), true);
     grid.position.set(0, 0.015, 0);
     scene.add(grid);
-    const majorGrid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE / 5, 0x000000, 0x000000);
-    if (majorGrid.material) { try { majorGrid.material.dispose(); } catch (_) {} }
-    majorGrid.material = _makeGridLightMaterial(0x000000, new THREE.Vector3(0, 1, 0), true);
-    majorGrid.position.set(0, 0.018, 0);
+
+    // 層 3: 10m グリッド (3px 相当 = 1cm 幅の黒帯)
+    //   X=±10,±20,...,±100 (10 本) と Z=±10,±20,...,±100 (10 本) の計 20 本
+    //   ただし原点を通る (0 の位置) は層 4 の 5px に任せるため除外
+    const majorGrid = new THREE.Group();
+    majorGrid.name = 'floor-grid-10m';
+    const THICK10 = 0.01;        // 3px 相当 = 1cm
+    const majorMat = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide, transparent: false });
+    for (let i = 10; i <= FIELD_HALF; i += 10) {
+      for (const sign of [1, -1]) {
+        // Z=sign*i の線 (X 方向に伸びる帯)
+        const zBand = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_SIZE, THICK10), majorMat);
+        zBand.rotation.x = -Math.PI / 2;
+        zBand.position.set(0, 0.016, sign * i);
+        majorGrid.add(zBand);
+        // X=sign*i の線 (Z 方向に伸びる帯)
+        const xBand = new THREE.Mesh(new THREE.PlaneGeometry(THICK10, FIELD_SIZE), majorMat);
+        xBand.rotation.x = -Math.PI / 2;
+        xBand.position.set(sign * i, 0.016, 0);
+        majorGrid.add(xBand);
+      }
+    }
     scene.add(majorGrid);
+
+    // 層 4: 原点クロス (5px 相当 = 1.5cm 幅の黒帯、X 軸 + Z 軸)
+    const originCross = new THREE.Group();
+    originCross.name = 'floor-origin-cross';
+    const THICK_ORIGIN = 0.015;   // 5px 相当 = 1.5cm
+    const originMat = new THREE.MeshBasicMaterial({ color: 0x000000, side: THREE.DoubleSide });
+    // X 軸 (Z=0 の線、X 方向に伸びる)
+    const xAxisBand = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_SIZE, THICK_ORIGIN), originMat);
+    xAxisBand.rotation.x = -Math.PI / 2;
+    xAxisBand.position.set(0, 0.018, 0);
+    originCross.add(xAxisBand);
+    // Z 軸 (X=0 の線、Z 方向に伸びる)
+    const zAxisBand = new THREE.Mesh(new THREE.PlaneGeometry(THICK_ORIGIN, FIELD_SIZE), originMat);
+    zAxisBand.rotation.x = -Math.PI / 2;
+    zAxisBand.position.set(0, 0.018, 0);
+    originCross.add(zAxisBand);
+    scene.add(originCross);
     const monoGrid = grid;             // 参照互換 (dummy)
     const monoMajorGrid = majorGrid;   // 参照互換 (dummy)
 
@@ -1398,7 +1448,6 @@
     const CUBE_H_MAX = 6;
     const CUBE_HALF_PERIOD = 2;   // 拡大 2s + 縮小 2s = 全周期 4s
     let _fixedCubeMesh = null;
-    let _fixedCubeGridGeom = null;
     (function _buildFixedCube() {
       const cubeGeom = new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE);
       const cubeMat  = new THREE.MeshStandardMaterial({
@@ -1411,54 +1460,20 @@
       cubeMesh.castShadow = true;
       scene.add(cubeMesh);
       _fixedCubeMesh = cubeMesh;
-      // 外周エッジ (12 本の立方体外形黒線、scale.y 連動でそのまま伸縮)
+      // 外周 border のみ: yellow 1px、EdgesGeometry (12 本、scale.y で自動伸縮)
+      //   以前の内部 1m グリッドは廃止 (ユーザー指定: border のみ)
       const cubeEdges = new THREE.EdgesGeometry(cubeGeom, 1);
-      const cubeEdgeLines = new THREE.LineSegments(cubeEdges, new THREE.LineBasicMaterial({ color: 0x000000 }));
+      const cubeEdgeLines = new THREE.LineSegments(
+        cubeEdges,
+        new THREE.LineBasicMaterial({ color: 0xffff00 })   // yellow 1px
+      );
+      cubeEdgeLines.name = 'fixed-cube-border';
       cubeMesh.add(cubeEdgeLines);
-      // 内部 1m グリッド (scene 直下に配置、毎フレーム world 座標で再生成)
-      const gridGeom = new THREE.BufferGeometry();
-      gridGeom.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
-      const gridMesh = new THREE.LineSegments(gridGeom, new THREE.LineBasicMaterial({ color: 0x000000 }));
-      gridMesh.name = 'fixed-cube-grid';
-      gridMesh.frustumCulled = false;
-      scene.add(gridMesh);
-      _fixedCubeGridGeom = gridGeom;
       if (typeof log === 'function') {
-        log('[fixed-cube] 3x3 base @(' + CUBE_CX + ',0,' + CUBE_CZ + '), h anim 1-6m / 4s', 'ok');
+        log('[fixed-cube] 3x3 base @(' + CUBE_CX + ',0,' + CUBE_CZ + '), h anim 1-6m / 4s, yellow border', 'ok');
       }
     })();
-    // 内部グリッド再生成 (高さ h に応じて 1m 間隔の線を world 座標で再構築)
-    function _rebuildFixedCubeGrid(h) {
-      if (!_fixedCubeGridGeom) return;
-      const verts = [];
-      const halfXZ = CUBE_SIZE / 2;
-      const cx = CUBE_CX, cz = CUBE_CZ;
-      // 内部 X 座標 (外周 edge は cubeEdgeLines が担当、ここでは内部のみ)
-      const xInner = []; for (let x = -halfXZ + 1; x < halfXZ - 1e-6; x += 1) xInner.push(x);
-      const zInner = xInner.slice();
-      // 内部 Y 座標 (h に応じて変動、1m 間隔)
-      const yInner = []; for (let y = 1; y < h - 1e-6; y += 1) yInner.push(y);
-      // Top face (y=h) 内部 1m 格子
-      for (const z of zInner) { verts.push(cx - halfXZ, h, cz + z, cx + halfXZ, h, cz + z); }
-      for (const x of xInner) { verts.push(cx + x, h, cz - halfXZ, cx + x, h, cz + halfXZ); }
-      // Bottom face (y=0)
-      for (const z of zInner) { verts.push(cx - halfXZ, 0, cz + z, cx + halfXZ, 0, cz + z); }
-      for (const x of xInner) { verts.push(cx + x, 0, cz - halfXZ, cx + x, 0, cz + halfXZ); }
-      // Front face (z=+halfXZ)
-      for (const y of yInner) { verts.push(cx - halfXZ, y, cz + halfXZ, cx + halfXZ, y, cz + halfXZ); }
-      for (const x of xInner) { verts.push(cx + x, 0, cz + halfXZ, cx + x, h, cz + halfXZ); }
-      // Back face (z=-halfXZ)
-      for (const y of yInner) { verts.push(cx - halfXZ, y, cz - halfXZ, cx + halfXZ, y, cz - halfXZ); }
-      for (const x of xInner) { verts.push(cx + x, 0, cz - halfXZ, cx + x, h, cz - halfXZ); }
-      // Right face (x=+halfXZ)
-      for (const y of yInner) { verts.push(cx + halfXZ, y, cz - halfXZ, cx + halfXZ, y, cz + halfXZ); }
-      for (const z of zInner) { verts.push(cx + halfXZ, 0, cz + z, cx + halfXZ, h, cz + z); }
-      // Left face (x=-halfXZ)
-      for (const y of yInner) { verts.push(cx - halfXZ, y, cz - halfXZ, cx - halfXZ, y, cz + halfXZ); }
-      for (const z of zInner) { verts.push(cx - halfXZ, 0, cz + z, cx - halfXZ, h, cz + z); }
-      _fixedCubeGridGeom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    }
-    // 毎フレーム tick (updaters に後で push): scale.y + position.y + grid 再生成
+    // 毎フレーム tick (updaters に後で push): scale.y + position.y
     function _fixedCubeTick() {
       if (!_fixedCubeMesh) return;
       const t = (performance.now() / 1000) % (CUBE_HALF_PERIOD * 2);  // 0..4s
@@ -1469,7 +1484,6 @@
       const h = CUBE_H_MIN + (CUBE_H_MAX - CUBE_H_MIN) * eased;
       _fixedCubeMesh.scale.y = h / CUBE_SIZE;
       _fixedCubeMesh.position.y = h / 2;
-      _rebuildFixedCubeGrid(h);
     }
     window.__fixedCubeTick = _fixedCubeTick;
 
