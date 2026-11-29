@@ -105,6 +105,12 @@
       win.removeEventListener('scroll',     _onScroll, { capture: true });
       win.removeEventListener('wheel',      _onWheel);
     } catch (_) {}
+    // Shorts hashchange handler も剥離
+    if (_env.shortsHashHandler && _env.shortsHashWin) {
+      try { _env.shortsHashWin.removeEventListener('hashchange', _env.shortsHashHandler); } catch(_) {}
+      _env.shortsHashHandler = null;
+      _env.shortsHashWin = null;
+    }
     if (_env.mutObs) { try { _env.mutObs.disconnect(); } catch(_) {} }
     _env.attached = false;
     _env.attachedWin = null;
@@ -219,7 +225,51 @@
         }
       });
     }
-    log('specific listeners attached (video-card/short-card/brand/chip/nav-link/recommend/search) [v3]');
+    // Shorts ページでの動画切替検出 (hashchange 経由)
+    //   v3/v4 の SPA は location.hash = '#shorts/<videoId>' で動画遷移するため、
+    //   以下の 5 種の遷移方法を 1 つのリスナーで統一的に検出可能:
+    //     1. .short-card クリック (home シェルフ)
+    //     2. .reel-nav a クリック (上下矢印ボタン)
+    //     3. ArrowUp / ArrowDown キー
+    //     4. マウスホイール
+    //     5. タッチスワイプ (上下)
+    //   新しい shorts 動画に移動するたびに video-select siteAction を発火 → master で radial wave
+    //   重複発火防止: 同じ videoId は 1 回のみ
+    const iframeWin = doc.defaultView;
+    if (iframeWin) {
+      // 旧 handler があれば除去 (多重 attach 対策)
+      if (_env.shortsHashHandler) {
+        try { iframeWin.removeEventListener('hashchange', _env.shortsHashHandler); } catch(_) {}
+      }
+      let _lastShortsId = null;
+      const handler = () => {
+        try {
+          const h = iframeWin.location.hash || '';
+          const m = h.match(/^#shorts\/(.+?)(?:\?.*)?$/);
+          if (m) {
+            const vid = decodeURIComponent(m[1]);
+            if (vid !== _lastShortsId) {
+              _lastShortsId = vid;
+              emitSiteAction({
+                action: 'video-select',
+                target: vid.slice(0, 48),
+                title: 'shorts:' + vid.slice(0, 20),
+              });
+              log('shorts-nav ' + vid + ' (hashchange)');
+            }
+          } else {
+            // shorts 以外のページに戻った → 次回 shorts 入室時に再発火を許可
+            _lastShortsId = null;
+          }
+        } catch (err) { log('shorts hashchange err: ' + err.message); }
+      };
+      iframeWin.addEventListener('hashchange', handler);
+      _env.shortsHashHandler = handler;
+      _env.shortsHashWin = iframeWin;
+      // 初回チェック (iframe が既に #shorts/xxx でロードされているケース)
+      handler();
+    }
+    log('specific listeners attached (video-card/short-card/brand/chip/nav-link/recommend/search/shorts-hashchange) [v4]');
   }
 
   function emitSiteAction(data) {
