@@ -482,7 +482,7 @@
     window.__pickAndLoadSite = _pickAndLoadSite;
     // ===== 物理メートル値での窓枠定数 (PerspectiveCamera 使用) =====
     const FRAME_THICK   = 0.008;   // 8mm 外周枠太さ
-    const FRAME_DEPTH   = 0.03;    // 3cm 奥行き (指定)
+    const FRAME_DEPTH   = 0.015;   // 1.5cm 奥行き (指定)
     const BEVEL_THICK   = 0.006;   // 6mm 斜面 Z 方向
     const BEVEL_SIZE    = 0.004;   // 4mm 斜面 XY 方向 (セルサイズに応じ動的縮小)
     const BEVEL_SEG     = 1;
