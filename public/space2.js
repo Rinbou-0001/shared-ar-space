@@ -1052,6 +1052,56 @@
       }
       _rebuildFrame(_lastFrameAspect);
     };
+    // ===== 効果12: 窓枠スケルトン (外周 1 セル残し + 内側全開) =====
+    //   ・ON  時: 現在の _openMask を退避し、外周 1 セルだけ枠材 / 内側全開に差替え → _rebuildFrame
+    //   ・OFF 時: 退避したマスクを復元して _rebuildFrame
+    //   ・ON 中に frameSeed 受信された場合は退避側だけ更新 (下記 socket.on('frameSeed') 側で判定)
+    let _effect12SavedMask = null;
+    function _setEffect12(on) {
+      try {
+        if (on) {
+          if (!_effect12SavedMask) {
+            // 現在のマスクをディープコピーで退避
+            _effect12SavedMask = _openMask.map((row) => row.slice());
+          }
+          // 外周 1 セル残し (外周は枠材 = false、内側は開 = true)
+          for (let r = 0; r < FRAME_GRID_ROWS; r++) {
+            for (let c = 0; c < FRAME_GRID_COLS; c++) {
+              const isOuter = (r === 0 || r === FRAME_GRID_ROWS - 1
+                            || c === 0 || c === FRAME_GRID_COLS - 1);
+              _openMask[r][c] = !isOuter;
+            }
+          }
+          if (typeof log === 'function') log('[effect12] skeleton ON (outer border only)', 'ok');
+        } else {
+          if (_effect12SavedMask) {
+            for (let r = 0; r < FRAME_GRID_ROWS; r++) {
+              for (let c = 0; c < FRAME_GRID_COLS; c++) {
+                _openMask[r][c] = !!(_effect12SavedMask[r] && _effect12SavedMask[r][c]);
+              }
+            }
+            _effect12SavedMask = null;
+            if (typeof log === 'function') log('[effect12] skeleton OFF (mask restored)', 'ok');
+          }
+        }
+        _rebuildFrame(_lastFrameAspect);
+        // グリッドエディタ UI も更新
+        if (typeof window.__refreshFrameGridEditorUI === 'function') {
+          window.__refreshFrameGridEditorUI();
+        }
+      } catch (err) {
+        if (typeof log === 'function') log('[effect12] err: ' + err.message, 'err');
+      }
+    }
+    window.__setEffect12 = _setEffect12;
+    // 効果12 が ON 中かどうかを他所から参照 (frameSeed ハンドラが使用)
+    window.__effect12IsOn = function() { return _effect12SavedMask !== null; };
+    // 効果12 ON 中に frameSeed を受信した場合、退避マスクを新 seed の結果で更新する
+    window.__effect12UpdateSaved = function(newMask) {
+      if (_effect12SavedMask !== null && newMask) {
+        _effect12SavedMask = newMask.map((row) => row.slice());
+      }
+    };
     // 案 GR-B の ON/OFF 切替 (一時要素、OFF で案 GR-A フォールバック)
     window.__setFrameMergeAdjacent = function(on) {
       _frameMergeAdjacent = !!on;
@@ -8107,13 +8157,22 @@
         if (!data || typeof data.seed !== 'number') return;
         if (typeof _generateAutoMask !== 'function' || typeof _openMask === 'undefined') return;
         const mask = _generateAutoMask(data.seed);
-        for (let r = 0; r < FRAME_GRID_ROWS; r++) {
-          for (let c = 0; c < FRAME_GRID_COLS; c++) {
-            _openMask[r][c] = !!(mask[r] && mask[r][c]);
+        // 効果12 (窓枠スケルトン) ON 中: 画面表示は外周 1 セル残しのまま維持し、
+        //   退避側 (_effect12SavedMask) だけ新 seed の結果に差替える。
+        //   効果12 OFF 時に復元された時、この新 seed のマスクが現れる。
+        if (typeof window.__effect12IsOn === 'function' && window.__effect12IsOn()) {
+          if (typeof window.__effect12UpdateSaved === 'function') {
+            window.__effect12UpdateSaved(mask);
           }
-        }
-        if (typeof _rebuildFrame === 'function') {
-          _rebuildFrame(_lastFrameAspect || (window.innerWidth / window.innerHeight));
+        } else {
+          for (let r = 0; r < FRAME_GRID_ROWS; r++) {
+            for (let c = 0; c < FRAME_GRID_COLS; c++) {
+              _openMask[r][c] = !!(mask[r] && mask[r][c]);
+            }
+          }
+          if (typeof _rebuildFrame === 'function') {
+            _rebuildFrame(_lastFrameAspect || (window.innerWidth / window.innerHeight));
+          }
         }
         // master のグリッドエディタ UI も同期更新
         if (typeof window.__refreshFrameGridEditorUI === 'function') {
@@ -8131,7 +8190,7 @@
         const n = data.effect;
         if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -8214,6 +8273,16 @@
             window.__setShibuyaTileStrength(on ? 0.4 : 0.0);
           }
           log('街並み色伝播 ' + (on ? 'ON' : 'OFF') + ' (effect11)', 'ok');
+        }
+        if (n === 12) {
+          // 効果12: 窓枠スケルトン (外周 1 セル残し + 内側全開)
+          //   ・効果7 (窓枠) と同時起動で意味を持つ (効果7 OFF 時は窓枠自体が非表示)
+          //   ・ON  時: 現在のマスクを退避し、内側全セルを開放
+          //   ・OFF 時: 退避したマスクを復元
+          if (typeof window.__setEffect12 === 'function') {
+            window.__setEffect12(on);
+          }
+          log('窓枠スケルトン ' + (on ? 'ON' : 'OFF') + ' (effect12)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -10314,7 +10383,7 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false };
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false };
       [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
