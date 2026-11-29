@@ -126,31 +126,70 @@
   function _onWheel(e) { _env.scroll.wheelAccum += Math.abs(e.deltaY || 0) + Math.abs(e.deltaX || 0); }
 
   // ==== 特定インタラクション (siteAction emit) ====
+  //   対応 DOM: youtube-ui-study v3 (SPA, hash router)
+  //   v3 構造マップ:
+  //     ・動画カード     : <article class="video-card" data-watch="videoId">
+  //                        タイトルは <p class="video-title">
+  //     ・ロゴ          : <a class="brand" href="#home">
+  //     ・カテゴリチップ  : <button class="chip" data-category="UI / UX">
+  //     ・サイドナビ     : <a class="nav-link" href="#home">
+  //                        (旧 .side-item からリネーム)
+  //     ・推薦動画       : <div class="recommend" data-watch="videoId">
+  //                        (旧 .recommendation + data-index からリネーム)
+  //     ・検索フォーム    : <form id="searchForm"> + <input id="globalSearch">
+  //                        (旧 #searchInput からリネーム)
   function attachSpecificListeners(doc) {
     // 既存 body に delegation (navigate のたびに doc.body が新しくなる場合は再 attach 必要だが、
     //   iframe.load で attachToIframe が再度呼ばれるためそこで処理)
     doc.body.addEventListener('click', (e) => {
-      // 動画カード
-      const card = e.target.closest && e.target.closest('.video-card');
-      if (card) {
-        const idx = card.getAttribute('data-index');
-        const title = (card.querySelector('h3') || {}).textContent || '';
+      // 推薦動画 (watch ページのサイドバー) — .video-card より先に判定 (.recommend 内に .video-card は無いが順序で保護)
+      const rec = e.target.closest && e.target.closest('.recommend');
+      if (rec) {
+        const vid = rec.getAttribute('data-watch') || '';
+        const title = (rec.querySelector('h4') || {}).textContent || '';
         emitSiteAction({
-          action: 'video-select',
-          videoId: Number(idx),
+          action: 'recommendation-select',
+          target: vid.slice(0, 48),
           title: title.slice(0, 80),
         });
-        log('video-select #' + idx + ' "' + title.slice(0, 20) + '"');
+        log('rec-select ' + vid + ' "' + title.slice(0, 20) + '"');
         return;
       }
-      // ロゴ
+      // 動画カード (home / grid / search-result / history-row / library)
+      const card = e.target.closest && e.target.closest('.video-card');
+      if (card) {
+        const vid = card.getAttribute('data-watch') || '';
+        const title = (card.querySelector('.video-title') || {}).textContent || '';
+        emitSiteAction({
+          action: 'video-select',
+          target: vid.slice(0, 48),
+          title: title.slice(0, 80),
+        });
+        log('video-select ' + vid + ' "' + title.slice(0, 20) + '"');
+        return;
+      }
+      // Shorts カード — v3 で新規追加、video-select 系として扱う
+      const shortCard = e.target.closest && e.target.closest('.short-card');
+      if (shortCard) {
+        const href = shortCard.getAttribute('href') || '';
+        const vid = href.replace('#shorts/', '').slice(0, 48);
+        const title = (shortCard.querySelector('strong') || {}).textContent || '';
+        emitSiteAction({
+          action: 'video-select',
+          target: vid,
+          title: title.slice(0, 80),
+        });
+        log('shorts-select ' + vid + ' "' + title.slice(0, 20) + '"');
+        return;
+      }
+      // ロゴ (topbar の .brand)
       const brand = e.target.closest && e.target.closest('.brand');
       if (brand) {
         emitSiteAction({ action: 'logo-tap' });
         log('logo-tap');
         return;
       }
-      // カテゴリチップ
+      // カテゴリチップ (home ページの絞り込み)
       const chip = e.target.closest && e.target.closest('.chip');
       if (chip) {
         const cat = chip.getAttribute('data-category') || chip.textContent.trim();
@@ -158,28 +197,21 @@
         log('category: ' + cat);
         return;
       }
-      // サイドバー項目
-      const side = e.target.closest && e.target.closest('.side-item');
-      if (side) {
-        const t = (side.textContent || '').trim();
+      // サイドナビ (v3 では .nav-link、旧 .side-item からリネーム)
+      const nav = e.target.closest && e.target.closest('.nav-link');
+      if (nav) {
+        const t = (nav.querySelector('.nav-label') || nav).textContent.trim();
         emitSiteAction({ action: 'nav', target: t.slice(0, 48) });
         log('nav: ' + t);
         return;
       }
-      // 推薦動画 (watch.html)
-      const rec = e.target.closest && e.target.closest('.recommendation');
-      if (rec) {
-        const idx = rec.getAttribute('data-index');
-        emitSiteAction({ action: 'recommendation-select', videoId: Number(idx) });
-        log('rec-select #' + idx);
-        return;
-      }
     }, true);
-    // 検索フォーム submit
+    // 検索フォーム submit (v3: #searchForm + #globalSearch)
     const searchForm = doc.querySelector('#searchForm');
     if (searchForm) {
       searchForm.addEventListener('submit', () => {
-        const input = doc.querySelector('#searchInput');
+        // v3 では #globalSearch、v1 では #searchInput。両対応にしておく
+        const input = doc.querySelector('#globalSearch') || doc.querySelector('#searchInput');
         const q = input && input.value ? input.value.trim() : '';
         if (q) {
           emitSiteAction({ action: 'search', query: q.slice(0, 60) });
@@ -187,7 +219,7 @@
         }
       });
     }
-    log('specific listeners attached (video-card/brand/chip/side-item/rec/search)');
+    log('specific listeners attached (video-card/short-card/brand/chip/nav-link/recommend/search) [v3]');
   }
 
   function emitSiteAction(data) {
