@@ -2880,7 +2880,9 @@
       const SAFE = 1;
       const root = new THREE.Group();
       root.name = 'shibuya-content';
-      _themeShibuyaGroup.add(root);
+      // 案 X 修正: content (cubes / panels / frames / pipes / spheres) もタイルと一緒に効果6 で ON/OFF
+      //   → _themeShibuyaGroup (常時) ではなく _shibuyaTilesGroup (効果6 連動) に追加
+      _shibuyaTilesGroup.add(root);
       const _dummy = new THREE.Object3D();
       // --- 1. 浮遊キューブ 200 (InstancedMesh、1 draw call) ---
       const cubeGeom = new THREE.BoxGeometry(1, 1, 1);
