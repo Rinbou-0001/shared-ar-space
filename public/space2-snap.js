@@ -50,6 +50,7 @@
     { n: 9, label: '効果9 (窓枠off-axis)' },
     { n: 11, label: '効果11 (街並み色伝播)' },
     { n: 12, label: '効果12 (窓枠スケルトン)' },
+    { n: 13, label: '効果13 (default 室内)' },
   ];
   const effectStates = {};   // id → { entryTag, display:{width,height}, customTags:[], snapFace, pos:{x,y,z} }
   let activeFaceLabel = 'A';

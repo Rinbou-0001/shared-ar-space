@@ -111,8 +111,9 @@ let moveConfig = { sensitivity: 10 };
 //   effect4: cube しなりモード — false=直結ばね, true=2段ばね+向き追従 (遠心力感)
 //   新規接続時にも initEffects で現在値を送る
 // 効果2 (camera のスプレー缶 UI モード) はデフォルト ON 恒常化
-// 初期状態: Shibuya テーマ (効果6) を直接適用。Google テーマ (効果5) は OFF で lazy build 待機
-let effectState = { 1: true, 2: true, 3: false, 4: true, 5: false, 6: true, 7: true };
+// 初期状態 (案 X): Shibuya skydome + content は常時表示 (baseline)、効果6 (Shibuya タイル) は OFF
+//   効果5 (Google) / 効果13 (default 室内) は明示的 ON 時のみ表示
+let effectState = { 1: true, 2: true, 3: false, 4: true, 5: false, 6: false, 7: true, 13: false };
 // 窓枠グリッド自動生成用 seed: 接続時ごとに新規生成 (案 S-2、クライアント別固有窓)
 
 // space3 スプレー履歴 (dome 上の全打点)。新規接続時に sprayBatch で送信して同期。
@@ -199,7 +200,7 @@ io.on('connection', (socket) => {
   // 接続直後に現在の移動感度 (space2 のみ利用)
   socket.emit('moveConfig', moveConfig);
   // 接続直後に space3 検証トグルの現在値を配信 (新規 camera クライアントの初期モード決定用)
-  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) {
     socket.emit('effectState', { effect: n, on: !!effectState[n] });
   }
   // 窓枠グリッド seed を配信 (接続時にクライアント別の新規 seed を生成)
@@ -579,7 +580,7 @@ io.on('connection', (socket) => {
     }
     if (!data || typeof data !== 'object') return;
     const n = data.effect;
-    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12) return;
+    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13) return;
     effectState[n] = !!data.on;
     console.log('[effectState] accepted: 効果' + n + ' →', effectState[n], '(from role=' + sender.role + ')');
     io.emit('effectState', { effect: n, on: effectState[n] });

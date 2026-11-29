@@ -1102,6 +1102,39 @@
         _effect12SavedMask = newMask.map((row) => row.slice());
       }
     };
+    // ===== 効果13: default 室内 (壁 + 天井 + 関連グリッド) 表示切替 =====
+    //   ・OFF (既定): default 室内要素は非表示、Shibuya skydome + fog が可視 (基本状態)
+    //   ・ON        : themeRestrict='default' のオブジェクトを表示、Shibuya skydome と Google を非表示
+    //                 fog も white 0 (default) に差し替え → 明るい箱状の室内モード
+    //   ・Shibuya タイル (効果6) / 街並み content は _themeShibuyaGroup 配下なので同時に隠れる
+    window.__setEffect13 = function(on) {
+      try {
+        const visible = !!on;
+        // themeRestrict='default' の全オブジェクト (壁4+壁grid4+天井+天井grid 等) を一括制御
+        scene.traverse((obj) => {
+          if (obj.userData && obj.userData.themeRestrict === 'default') {
+            obj.visible = visible;
+          }
+        });
+        // Shibuya グループ (skydome + content + tiles) 全体を反転
+        const shibuyaRoot = scene.getObjectByName('theme-shibuya-root');
+        if (shibuyaRoot) shibuyaRoot.visible = !visible;
+        // Google グループ (effect 5 でも制御されるが effect 13 ON 中は強制 OFF)
+        const googleRoot = scene.getObjectByName('theme-google-root');
+        if (googleRoot) {
+          if (visible) googleRoot.visible = false;
+          else googleRoot.visible = !!(window.__effect && window.__effect[5]);
+        }
+        // fog を反転 (ON=default white 0 / OFF=Shibuya 0.006 cyan)
+        if (scene.fog) {
+          if (visible) { scene.fog.color.setHex(0xffffff); scene.fog.density = 0.0; }
+          else         { scene.fog.color.setHex(0xedf7fc); scene.fog.density = 0.006; }
+        }
+        if (typeof log === 'function') log('[effect13] default-room ' + (visible ? 'ON' : 'OFF'), 'ok');
+      } catch (err) {
+        if (typeof log === 'function') log('[effect13] err: ' + err.message, 'err');
+      }
+    };
     // 案 GR-B の ON/OFF 切替 (一時要素、OFF で案 GR-A フォールバック)
     window.__setFrameMergeAdjacent = function(on) {
       _frameMergeAdjacent = !!on;
@@ -1451,8 +1484,8 @@
         mesh.rotation.x = -Math.PI / 2;
         mesh.position.set(0, 0.019, 0);
         mesh.name = 'shibuya-radial-wave';
-        mesh.userData.themeRestrict = 'shibuya';
-        mesh.visible = false;
+        // 案 X: radial wave は常時表示 (themeRestrict 剥離、効果6/テーマに関係なく機能)
+        mesh.visible = true;
         mesh.frustumCulled = false;
         mesh.renderOrder = 6;
         scene.add(mesh);
@@ -2566,7 +2599,8 @@
       wall.rotation.y = rotYDeg * Math.PI / 180;
       wall.name = id;
       wall.receiveShadow = true;
-      wall.userData.themeRestrict = 'default';   // Google テーマ時は非表示
+      wall.userData.themeRestrict = 'default';   // 効果13 ON 時のみ表示
+      wall.visible = false;                       // 案 X: 初期非表示
       scene.add(wall);
       // worldSpanM: 幅 40m を基準 (brush uvR = worldR/40)
       _makePaintable(wall, WALL_SIDE, 512);
@@ -2590,7 +2624,8 @@
       const gridLines = new THREE.LineSegments(gridGeom, _makeGridLightMaterial(0xffffff, new THREE.Vector3(0, 0, 1)));
       gridLines.position.copy(position);
       gridLines.rotation.copy(wall.rotation);
-      gridLines.userData.themeRestrict = 'default';   // 壁と一緒に非表示
+      gridLines.userData.themeRestrict = 'default';   // 効果13 ON 時のみ表示
+      gridLines.visible = false;                       // 案 X: 初期非表示
       scene.add(gridLines);
 
       return wall;
@@ -2625,7 +2660,8 @@
       ceiling.position.set(0, WALL_H_M, 0);
       ceiling.name = 'ceiling';
       ceiling.receiveShadow = true;
-      ceiling.userData.themeRestrict = 'default';   // Google テーマ時は非表示
+      ceiling.userData.themeRestrict = 'default';   // 効果13 ON 時のみ表示
+      ceiling.visible = false;                       // 案 X: 初期非表示
       scene.add(ceiling);
       _makePaintable(ceiling, 2 * WALL_HALF, 512);
 
@@ -2645,7 +2681,8 @@
       const _cGrid = new THREE.LineSegments(_cGeom, _makeGridLightMaterial(0xffffff, new THREE.Vector3(0, 0, 1)));
       _cGrid.rotation.x = Math.PI / 2;
       _cGrid.position.set(0, WALL_H_M - 0.02, 0);   // 天面の少し下 (内側)
-      _cGrid.userData.themeRestrict = 'default';   // 天面と一緒に非表示
+      _cGrid.userData.themeRestrict = 'default';   // 効果13 ON 時のみ表示
+      _cGrid.visible = false;                       // 案 X: 初期非表示
       scene.add(_cGrid);
     }
 
@@ -2653,87 +2690,6 @@
     //   _makePaintable(cube, baseColor, worldSpanM=1, 128) で各 cube に独立 paint RT を割り当て)
     void movableCubes;
 
-    // ===== Ancient Tree (FBX) =====
-    //   高さ 15m、位置 (10, -1, -10)、モノクロマテリアル、スプレー可能
-    //   base (bbox min Y) を Y=-1 に沈める
-    // 案 A (lazy load): __applyTheme('default') 初回呼出まで FBX の DL + parse を遅延
-    //   起動時 FBX ロード (~300ms + DL) を省略。default テーマ切替時に初回のみ発生
-    let _ancientTreeLoaded = false;
-    function _loadAncientTreeOnce() {
-      if (_ancientTreeLoaded) return;
-      _ancientTreeLoaded = true;
-      if (typeof THREE.FBXLoader !== 'function') {
-        log('FBXLoader not loaded, ancientTree skipped', 'warn');
-        return;
-      }
-      if (typeof log === 'function') log('[ancientTree] lazy load start', 'ok');
-      const loader = new THREE.FBXLoader();
-      loader.load('/assets/ancientTREE.fbx', (fbx) => {
-        try {
-          // 1. 現在の高さ測定 → 15m にスケール
-          const bbox0 = new THREE.Box3().setFromObject(fbx);
-          const size0 = new THREE.Vector3(); bbox0.getSize(size0);
-          const curH = size0.y || 1;
-          const scale = 15 / curH;
-          fbx.scale.setScalar(scale);
-          // 2. 再測定 → XZ 中心を原点に、Y min を 0 に
-          const bbox1 = new THREE.Box3().setFromObject(fbx);
-          const c1 = new THREE.Vector3(); bbox1.getCenter(c1);
-          fbx.position.sub(new THREE.Vector3(c1.x, bbox1.min.y, c1.z));
-          // 3. 目標位置へ (Y=-1 で base を 1m 沈める)
-          fbx.position.add(new THREE.Vector3(10, -1, -10));
-          fbx.name = 'ancientTree';
-          fbx.userData.themeRestrict = 'default';   // Google テーマ時は非表示
-          // 非同期ロード完了時点で既に Google テーマなら即座に隠す (再適用不要)
-          if (typeof window.__getCurrentTheme === 'function') {
-            fbx.visible = (window.__getCurrentTheme() === 'default');
-          }
-          scene.add(fbx);
-          // 4. 全 sub-mesh をモノクロマテリアルに差し替え + paintable 化
-          let paintableN = 0;
-          let subIdx = 0;
-          fbx.traverse((child) => {
-            if (!child || !child.isMesh) return;
-            // 面構造起因のちらつき対策:
-            //   ・FBX に重複/反転した coincident 面があると z-fighting で backface が勝った瞬間
-            //     ランダムに真っ黒 (Lambert の裏側で光が届かない) が点滅する。
-            //   ・対策1: side=FrontSide にして backface culling を有効化 → 裏向き面を描画しない。
-            //   ・対策2: computeVertexNormals() で法線を再生成 (壊れた/逆向き法線を正す)。
-            //   ・対策3: polygonOffset で coincident 面にわずかなオフセットを付与し z-fight を安定化。
-            if (child.geometry) {
-              child.geometry.computeVertexNormals();
-            }
-            const monoMat = new THREE.MeshLambertMaterial({
-              color: 0x888888, side: THREE.FrontSide,
-              polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
-            });
-            child.material = monoMat;
-            // 影の点滅対策: tree は影を落とさず、受けもしない (媒体依存のちらつきを根本除去)
-            child.castShadow = false;
-            child.receiveShadow = false;
-            // 一意名を付けて paintable 登録
-            const nm = 'tree-mesh-' + subIdx; subIdx++;
-            child.name = nm;
-            // UV が無い mesh は paintable 不可
-            if (!child.geometry || !child.geometry.attributes || !child.geometry.attributes.uv) {
-              return;
-            }
-            // sub-mesh の bounding box 最大辺を worldSpanM に (スケール済み座標で測定)
-            const sub = new THREE.Box3().setFromObject(child);
-            const subSize = new THREE.Vector3(); sub.getSize(subSize);
-            const worldSpan = Math.max(subSize.x, subSize.y, subSize.z) || 1.0;
-            _makePaintable(child, worldSpan, 256);
-            paintableN++;
-          });
-          log('ancientTree loaded (' + subIdx + ' meshes, ' + paintableN + ' paintable)', 'ok');
-        } catch (e) {
-          log('ancientTree setup error: ' + (e && e.message ? e.message : e), 'err');
-        }
-      }, undefined, (err) => {
-        log('ancientTree load failed: ' + (err && err.message ? err.message : err), 'err');
-      });
-    }
-    window.__loadAncientTreeOnce = _loadAncientTreeOnce;
 
     // ===== Low-poly fish =====
     //   位置 (1, 1.5, 0)、長辺 15cm、配色 yellow、yaw -90°
@@ -2797,7 +2753,7 @@
       fish.rotation.y = -Math.PI / 2;        // yaw -90°
       fish.position.set(1, 1.5, 0);
       fish.name = 'low-poly-fish';
-      fish.userData.themeRestrict = 'default';   // Google テーマ時は非表示
+      // 案 X: 魚は themeRestrict 剥離、effect 4 単独で可視制御
       scene.add(fish);
 
       // ===== 泳ぎアニメ: 頂点変形で尾を左右に揺らす =====
@@ -2858,11 +2814,22 @@
     _themeGoogleGroup.userData.themeRestrict = 'google';
     scene.add(_themeGoogleGroup);
     // Shibuya テーマ (photogrammetry モデル)、初回表示時に lazy load
+    // 案 X 再設計: Shibuya 要素は 2 層構造
+    //   _themeShibuyaGroup : skydome + populate content (cubes / panels / frames / pipes / spheres)
+    //                        → 常時表示 (themeRestrict なし)
+    //   _shibuyaTilesGroup : ポリゴン街並みタイル (OBJ) 専用
+    //                        → 効果6 ON の時のみ visible、初回 ON で lazy load
     const _themeShibuyaGroup = new THREE.Group();
     _themeShibuyaGroup.name = 'theme-shibuya-root';
-    _themeShibuyaGroup.userData.themeRestrict = 'shibuya';
-    _themeShibuyaGroup.visible = false;
+    // themeRestrict なし + 常時表示 (Shibuya skydome と content を常時見せる)
+    _themeShibuyaGroup.visible = true;
     scene.add(_themeShibuyaGroup);
+    // 効果6 連動の Shibuya タイル専用グループ (_themeShibuyaGroup の子として配置)
+    const _shibuyaTilesGroup = new THREE.Group();
+    _shibuyaTilesGroup.name = 'shibuya-tiles-root';
+    _shibuyaTilesGroup.visible = false;   // 効果6 ON で切替、初期 OFF
+    _themeShibuyaGroup.add(_shibuyaTilesGroup);
+    window.__shibuyaTilesGroup = _shibuyaTilesGroup;
     let _shibuyaLoaded = false;
     // ===== 案 CL-1: Shibuya 周辺 ±100m の 2D Height Field precompute =====
     //   XZ 2m 間隔 × 101 × 101 = 10,201 セル、各セルに down-raycast の最大 Y を保存
@@ -3062,7 +3029,8 @@
       const basePath = '/assets/shibuya/';
       const tileRoot = new THREE.Group();
       tileRoot.name = 'shibuya-tiles-raw';
-      _themeShibuyaGroup.add(tileRoot);
+      // 案 X: タイルは専用グループに追加 (効果6 連動)
+      _shibuyaTilesGroup.add(tileRoot);
       let loadedCount = 0;
       tiles.forEach((tileName) => {
         const mtlLoader = new THREE.MTLLoader();
@@ -3151,9 +3119,7 @@
       if (name === 'google' && typeof window.__spawnGoogleCityOnce === 'function') {
         window.__spawnGoogleCityOnce();
       }
-      if (name === 'default' && typeof window.__loadAncientTreeOnce === 'function') {
-        window.__loadAncientTreeOnce();
-      }
+      // ancientTree は完全削除 (案 X)
       const prev = _currentTheme;
       // ライティングプリセットの配信は master のみが担当。
       //   master が emit → 全クライアントが sceneAmbient/Dir/Point handler で受信・適用。
@@ -3297,13 +3263,14 @@
       skyDome.renderOrder = -1000;
       skyDome.frustumCulled = false;
       _themeGoogleGroup.add(skyDome);
-      // Shibuya テーマ用に同じスカイマテリアルを別 Mesh でシェア (themeRestrict='shibuya')
+      // Shibuya skydome: 案 X で常時表示 (themeRestrict 剥離)
+      //   効果13 ON の時のみ外部制御で visible=false に (壁+天井が見える室内モード)
       const shibuyaSky = new THREE.Mesh(skyGeom, skyMat);
       shibuyaSky.name = 'shibuya-skydome';
-      shibuyaSky.userData.themeRestrict = 'shibuya';
       shibuyaSky.renderOrder = -1000;
       shibuyaSky.frustumCulled = false;
       _themeShibuyaGroup.add(shibuyaSky);
+      window.__shibuyaSky = shibuyaSky;
       // 毎フレーム カメラの world 座標を uniform に同期
       const _skyCamPos = skyUniforms.uCameraWorldPosition.value;
       window.__skySyncUpdater = () => {
@@ -8188,9 +8155,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -8243,19 +8210,35 @@
           log('fish ' + (on ? 'ON' : 'OFF') + ' (effect4)', 'ok');
         }
         if (n === 5) {
-          // 効果5: 案D テーマ切替 (ON = Google テーマ、OFF = 標準テーマ)
-          if (typeof window.__applyTheme === 'function') {
-            window.__applyTheme(on ? 'google' : 'default');
-          }
-          log('theme → ' + (on ? 'Google' : 'default') + ' (effect5)', 'ok');
+          // 案 X: 効果5 は Google テーマ visible 制御のみ (lazy build 初回トリガー兼用)
+          //   効果13 ON 中は強制 OFF 扱い (default 室内で Google は非表示)
+          try {
+            if (on && typeof window.__spawnGoogleCityOnce === 'function') {
+              window.__spawnGoogleCityOnce();
+            }
+            const googleRoot = scene.getObjectByName('theme-google-root');
+            if (googleRoot) {
+              googleRoot.visible = !!on && !(window.__effect && window.__effect[13]);
+            }
+            log('Google テーマ ' + (on ? 'ON' : 'OFF') + ' (effect5)', 'ok');
+          } catch (err) { log('effect5 err: ' + err.message, 'err'); }
         }
         if (n === 6) {
-          // 効果6: Shibuya テーマ (ON = shibuya、OFF = default)
-          //   効果5 と排他: ON の時は 'shibuya' を強制、OFF 時は default に戻す
-          if (typeof window.__applyTheme === 'function') {
-            window.__applyTheme(on ? 'shibuya' : 'default');
+          // 案 X: 効果6 は Shibuya タイル (ポリゴン街並み) 専用トグル
+          //   skydome / populate content / radial wave は常時表示なので対象外
+          //   初回 ON 時に _loadShibuyaIfNeeded() で OBJ ロード + EdgesGeometry 等を実行
+          //   2 回目以降は _shibuyaTilesGroup.visible 切替のみ (瞬時)
+          try {
+            if (on && typeof window.__loadShibuyaIfNeeded === 'function') {
+              window.__loadShibuyaIfNeeded();
+            }
+            if (window.__shibuyaTilesGroup) {
+              window.__shibuyaTilesGroup.visible = !!on;
+            }
+            log('Shibuya タイル ' + (on ? 'ON' : 'OFF') + ' (effect6)', 'ok');
+          } catch (err) {
+            log('effect6 err: ' + err.message, 'err');
           }
-          log('theme → ' + (on ? 'Shibuya' : 'default') + ' (effect6)', 'ok');
         }
         if (n === 9) {
           // 効果9: 窓枠 overlay を off-axis 投影に切替
@@ -8283,6 +8266,17 @@
             window.__setEffect12(on);
           }
           log('窓枠スケルトン ' + (on ? 'ON' : 'OFF') + ' (effect12)', 'ok');
+        }
+        if (n === 13) {
+          // 効果13: default 室内 (壁+天井) 表示切替
+          //   ・ON  : themeRestrict='default' の壁 4 + 天井 + grid 群を可視化
+          //           Shibuya skydome / content / tiles と Google を非表示、fog を default (white 0) に
+          //   ・OFF : default 要素を非表示、Shibuya skydome + content を可視化、fog を Shibuya (cyan 0.006) に
+          //           Google は effect 5 の状態に追従
+          if (typeof window.__setEffect13 === 'function') {
+            window.__setEffect13(on);
+          }
+          log('default 室内 ' + (on ? 'ON' : 'OFF') + ' (effect13)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -10383,8 +10377,8 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false };
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {
