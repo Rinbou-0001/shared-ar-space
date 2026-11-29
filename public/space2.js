@@ -92,7 +92,11 @@
     //   ★ 床面自体は純白 (0xffffff) なので視覚的変化なし (白+白=白)。
     //      グリッド/境界線 (濃グレー) と他クライアントのアバターだけがフェードして見える。
     //   density は master 制御パネルから変更可能 (fogConfig で全クライアントに配信)
-    scene.fog = new THREE.FogExp2(0xffffff, 0.0);   // 初期値 0 (フォグ無効スタート)
+    // Plan B: linear Fog に変更 (near から far にかけて色が線形補間)
+    //   ・床面グリッド・Shibuya 街並み・その他オブジェクトが同一の fog でカメラ距離フェード
+    //   ・Shibuya baseline 色 (地平線色 #edf7fc)、near=20m、far=150m
+    //   ・effect13 ON (default 室内) では far を縮めて "壁がもやに消える" 効果を抑制
+    scene.fog = new THREE.Fog(0xedf7fc, 20, 150);
 
     // 効果3 (Fog 原点固定) は廃止。__patchSceneFog は完全削除 (呼出側も剥離済み)。
     window.__applyFogOriginMode = function () {};
@@ -1124,10 +1128,11 @@
           if (visible) googleRoot.visible = false;
           else googleRoot.visible = !!(window.__effect && window.__effect[5]);
         }
-        // fog を反転 (ON=default white 0 / OFF=Shibuya 0.006 cyan)
+        // fog を反転 (ON=default white near=100/far=300 緩め / OFF=Shibuya cyan near=20/far=150 標準)
+        //   linear Fog に変更済みなので near/far で制御
         if (scene.fog) {
-          if (visible) { scene.fog.color.setHex(0xffffff); scene.fog.density = 0.0; }
-          else         { scene.fog.color.setHex(0xedf7fc); scene.fog.density = 0.006; }
+          if (visible) { scene.fog.color.setHex(0xffffff); scene.fog.near = 100; scene.fog.far = 300; }
+          else         { scene.fog.color.setHex(0xedf7fc); scene.fog.near = 20;  scene.fog.far = 150; }
         }
         if (typeof log === 'function') log('[effect13] default-room ' + (visible ? 'ON' : 'OFF'), 'ok');
       } catch (err) {
@@ -1377,85 +1382,48 @@
     floor.receiveShadow = true;   // effect4 shadow 対応
     scene.add(floor);
 
-    // ===== モノクロ格子表示 (4 層構造) =====
-    //   Three.js の LineBasicMaterial は linewidth が WebGL2/多くのブラウザで無視されるため、
-    //   太線 (5px / 3px) は PlaneGeometry 帯で world-space 幅を与えて確実な視認性を確保。
-    //   細線 (1px / 0.5px) は GridHelper で描画し、0.5px 相当は薄色で視覚的に細く見せる。
-    //   ・層 1: 10cm サブグリッド (薄灰 0.5px 相当)
-    //   ・層 2: 1m 1px グリッド (黒)
-    //   ・層 3: 10m 3px 太線 (黒帯 1cm 幅)
-    //   ・層 4: 原点クロス 5px (黒帯 1.5cm 幅、X 軸 + Z 軸の 2 本)
-    //   Y 位置は層ごとにわずかにずらして Z-fighting 回避。
-    //   AR passthrough 中は従来通り非表示に。
-    //   floorPaintMask ON → 塗装された世界座標でグリッドの alpha を 0 にして塗りを上に見せる
+    // ===== 床面グリッド (Plan B: scene.fog ベースのカメラ距離フェード) =====
+    //   ・scene.fog (linear Fog, near=20, far=150) で遠方が fog 色に溶け込む
+    //   ・opacity 0.25 で柔らかい見た目、depthWrite=false で alpha ブレンド優先
+    //   ・細線 (1m / 10cm) は GridHelper + LineBasicMaterial (fog: true デフォルト)
+    //   ・太線 (10m / 原点クロス) は PlaneGeometry + MeshBasicMaterial (fog: true デフォルト)
+    //   ・4 層とも同一の fog でフェード → 一貫した遠近感
+    //   ・Y 位置は層ごとに微妙にずらして Z-fighting 回避
 
-    // 床グリッドの fade: 原点 (0,0,0) からの XZ 距離で 0 → FIELD_HALF (100m) にかけて緩やかにフェード
-    //   fadeMode='origin' を指定してシェーダ側で origin 距離ベースに切替
-    // 層 1: 10cm サブグリッド (2000 分割、薄灰色で 0.5px 相当の視覚的細さ)
-    const subGrid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE * 10, 0xcccccc, 0xcccccc);
-    if (subGrid.material) { try { subGrid.material.dispose(); } catch (_) {} }
-    subGrid.material = _makeGridLightMaterial(0xcccccc, new THREE.Vector3(0, 1, 0), true, 'origin');
-    subGrid.material.uniforms.uFadeStart.value = 0.0;
-    subGrid.material.uniforms.uFadeEnd.value   = FIELD_HALF;
+    // 層 1: 10cm サブグリッド (薄灰 0.5px 相当、2000 分割)
+    const subGrid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE * 10, 0xdddddd, 0xdddddd);
+    subGrid.material.transparent = true;
+    subGrid.material.opacity = 0.25;
+    subGrid.material.depthWrite = false;
     subGrid.position.set(0, 0.012, 0);
     scene.add(subGrid);
 
-    // 層 2: 1m グリッド (従来、1px 黒)
-    const grid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE, 0x000000, 0x000000);
-    if (grid.material) { try { grid.material.dispose(); } catch (_) {} }
-    grid.material = _makeGridLightMaterial(0x000000, new THREE.Vector3(0, 1, 0), true, 'origin');
-    grid.material.uniforms.uFadeStart.value = 0.0;
-    grid.material.uniforms.uFadeEnd.value   = FIELD_HALF;
+    // 層 2: 1m グリッド (中灰、1px)
+    const grid = new THREE.GridHelper(FIELD_SIZE, FIELD_SIZE, 0x999999, 0x999999);
+    grid.material.transparent = true;
+    grid.material.opacity = 0.25;
+    grid.material.depthWrite = false;
     grid.position.set(0, 0.015, 0);
     scene.add(grid);
 
-    // 太線 (層 3, 層 4) 用の fading 黒シェーダマテリアル
-    //   ・uFadeEnd = FIELD_HALF (100m) で 1.0 → 0.0 に smoothstep 減衰
-    //   ・light シェーダは不要なので最小限 (fragment で黒 + alpha のみ)
-    function _makeBlackFadingMaterial() {
-      return new THREE.ShaderMaterial({
-        side: THREE.DoubleSide,
-        transparent: true,
-        depthWrite: false,
-        uniforms: { uFadeEnd: { value: FIELD_HALF } },
-        vertexShader: `
-          varying vec3 vWorldPos;
-          void main() {
-            vec4 wp = modelMatrix * vec4(position, 1.0);
-            vWorldPos = wp.xyz;
-            gl_Position = projectionMatrix * viewMatrix * wp;
-          }
-        `,
-        fragmentShader: `
-          precision mediump float;
-          uniform float uFadeEnd;
-          varying vec3 vWorldPos;
-          void main() {
-            float rOrigin = length(vWorldPos.xz);
-            // 線形補間: 原点から床端まで等速で alpha 減少
-            float fade = 1.0 - clamp(rOrigin / max(uFadeEnd, 1e-4), 0.0, 1.0);
-            if (fade < 0.01) discard;
-            gl_FragColor = vec4(0.0, 0.0, 0.0, fade);
-          }
-        `,
-      });
-    }
-
-    // 層 3: 10m グリッド (3px 相当 = 1cm 幅の黒帯)
-    //   X=±10,±20,...,±100 (10 本) と Z=±10,±20,...,±100 (10 本) の計 20 本
-    //   ただし原点を通る (0 の位置) は層 4 の 5px に任せるため除外
+    // 層 3: 10m グリッド (濃灰 3px 相当 = 1cm 幅の帯、MeshBasicMaterial で fog 対応)
+    //   原点を通る線 (x=0, z=0) は層 4 の原点クロスに任せるため除外
     const majorGrid = new THREE.Group();
     majorGrid.name = 'floor-grid-10m';
-    const THICK10 = 0.01;        // 3px 相当 = 1cm
-    const majorMat = _makeBlackFadingMaterial();
+    const THICK10 = 0.01;
+    const majorMat = new THREE.MeshBasicMaterial({
+      color: 0x555555,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.25,
+      depthWrite: false,
+    });
     for (let i = 10; i <= FIELD_HALF; i += 10) {
       for (const sign of [1, -1]) {
-        // Z=sign*i の線 (X 方向に伸びる帯)
         const zBand = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_SIZE, THICK10), majorMat);
         zBand.rotation.x = -Math.PI / 2;
         zBand.position.set(0, 0.016, sign * i);
         majorGrid.add(zBand);
-        // X=sign*i の線 (Z 方向に伸びる帯)
         const xBand = new THREE.Mesh(new THREE.PlaneGeometry(THICK10, FIELD_SIZE), majorMat);
         xBand.rotation.x = -Math.PI / 2;
         xBand.position.set(sign * i, 0.016, 0);
@@ -1464,17 +1432,21 @@
     }
     scene.add(majorGrid);
 
-    // 層 4: 原点クロス (5px 相当 = 1.5cm 幅の黒帯、X 軸 + Z 軸)
+    // 層 4: 原点クロス (黒 5px 相当 = 1.5cm 幅の帯、X 軸 + Z 軸、MeshBasicMaterial で fog 対応)
     const originCross = new THREE.Group();
     originCross.name = 'floor-origin-cross';
-    const THICK_ORIGIN = 0.015;   // 5px 相当 = 1.5cm
-    const originMat = _makeBlackFadingMaterial();
-    // X 軸 (Z=0 の線、X 方向に伸びる)
+    const THICK_ORIGIN = 0.015;
+    const originMat = new THREE.MeshBasicMaterial({
+      color: 0x000000,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.25,
+      depthWrite: false,
+    });
     const xAxisBand = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_SIZE, THICK_ORIGIN), originMat);
     xAxisBand.rotation.x = -Math.PI / 2;
     xAxisBand.position.set(0, 0.018, 0);
     originCross.add(xAxisBand);
-    // Z 軸 (X=0 の線、Z 方向に伸びる)
     const zAxisBand = new THREE.Mesh(new THREE.PlaneGeometry(THICK_ORIGIN, FIELD_SIZE), originMat);
     zAxisBand.rotation.x = -Math.PI / 2;
     zAxisBand.position.set(0, 0.018, 0);
@@ -3290,24 +3262,25 @@
         }
       }
       _currentTheme = name;
-      // 案 L-2 (軽量化補完): Shibuya 中央 1 タイル化に伴う水平線 (~±150m) 切れ目隠蔽フォグ
-      //   ・density 0.006 : 100m で ~30% / 150m で ~56% の減衰 (プレイ内は視認、外周は霞む)
-      //   ・skydome と色が混じるよう fog color は地平線色 (#edf7fc) に合わせる
-      //   ・default / google テーマでは元仕様に戻す (density 0 = 無効)
+      // Plan B: linear Fog ベースに統一。near / far で切替 (density は未使用)
+      //   ・Shibuya baseline: cyan (#edf7fc) near=20, far=150 (遠景が自然に溶ける)
+      //   ・default / google : white (#ffffff) near=100, far=300 (フォグほぼ無効化)
       try {
         if (scene.fog) {
           if (name === 'shibuya') {
             scene.fog.color.setHex(0xedf7fc);
-            scene.fog.density = 0.006;
+            scene.fog.near = 20;
+            scene.fog.far  = 150;
           } else {
             scene.fog.color.setHex(0xffffff);
-            scene.fog.density = 0.0;
+            scene.fog.near = 100;
+            scene.fog.far  = 300;
           }
-          // master の UI スライダー表示値も同期 (dirty でなければ)
+          // master の UI スライダー表示値も同期 (linear Fog なので near の値で代用)
           const _fi = document.getElementById('m-fog-density');
-          if (_fi && document.activeElement !== _fi) _fi.value = scene.fog.density.toFixed(3);
+          if (_fi && document.activeElement !== _fi) _fi.value = scene.fog.near.toFixed(0);
           const _fc = document.getElementById('m-fog-density-cur');
-          if (_fc) _fc.textContent = scene.fog.density.toFixed(3);
+          if (_fc) _fc.textContent = 'near=' + scene.fog.near.toFixed(0) + ' far=' + scene.fog.far.toFixed(0);
         }
       } catch (_) {}
       scene.traverse((obj) => {
@@ -8184,7 +8157,16 @@
 
       socket.on('fogConfig', (data) => {
         if (!data || !scene.fog) return;
-        if (typeof data.density === 'number' && isFinite(data.density)) {
+        // Plan B: linear Fog に変更済み。旧 density プロパティは無視し、near/far のみ適用
+        //   互換: data.density が送られても scene.fog.density に反映しない (型エラー防止)
+        if (typeof data.near === 'number' && isFinite(data.near)) {
+          scene.fog.near = Math.max(0, data.near);
+        }
+        if (typeof data.far === 'number' && isFinite(data.far)) {
+          scene.fog.far = Math.max(scene.fog.near + 1, data.far);
+        }
+        if (false && typeof data.density === 'number' && isFinite(data.density)) {
+          // 旧 FogExp2 パス (無効化、将来再有効化する場合のため残置)
           scene.fog.density = Math.max(0, Math.min(1, data.density));
           // master パネルの入力欄と現在値表示を同期 (dirty 中は上書きしない)
           const inp = document.getElementById('m-fog-density');
