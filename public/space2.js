@@ -1386,66 +1386,92 @@
     const monoGrid = grid;             // 参照互換 (dummy)
     const monoMajorGrid = majorGrid;   // 参照互換 (dummy)
 
-    // ===== 固定立方体 (3m × 3m × 3m、中心 XZ = (6.5, 5.5)、床面接地) =====
-    //   ・mesh.position.y = 1.5 で bottom が Y=0 に接地、top が Y=3
-    //   ・白面 + 黒 EdgesGeometry (6 面の外周) + 1m 間隔の格子線 (12 セグメント × 3 面分) で "1m グリッド"
+    // ===== 固定立方体 (XZ 3m × 3m、高さアニメ 1m↔6m、中心 XZ = (6.5, 5.5)、床面接地) =====
+    //   ・XZ 一辺は固定 3m、高さ h は 1m〜6m を sin イージングで周期 4s (拡大 2s / 縮小 2s)
+    //   ・cubeMesh: BoxGeometry(3,3,3) を scale.y で伸縮 (外周エッジも child として自動追従)
+    //   ・内部 1m グリッド線は毎フレーム world 座標で再生成 (高さが変わっても正しい 1m 間隔を維持)
     //   ・常時表示 (themeRestrict なし、効果に関係なく表示)
+    const CUBE_SIZE = 3;        // XZ 一辺 + 高さの base (m)
+    const CUBE_CX = 6.5;
+    const CUBE_CZ = 5.5;
+    const CUBE_H_MIN = 1;
+    const CUBE_H_MAX = 6;
+    const CUBE_HALF_PERIOD = 2;   // 拡大 2s + 縮小 2s = 全周期 4s
+    let _fixedCubeMesh = null;
+    let _fixedCubeGridGeom = null;
     (function _buildFixedCube() {
-      const CUBE_SIZE = 3;        // 一辺 (m)
-      const CUBE_CX = 6.5;
-      const CUBE_CZ = 5.5;
       const cubeGeom = new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE);
       const cubeMat  = new THREE.MeshStandardMaterial({
         color: 0xffffff, roughness: 0.6, metalness: 0.0,
       });
       const cubeMesh = new THREE.Mesh(cubeGeom, cubeMat);
       cubeMesh.name = 'fixed-cube-6.5-5.5';
-      cubeMesh.position.set(CUBE_CX, CUBE_SIZE / 2, CUBE_CZ);   // 床面接地 (bottom = Y=0)
+      cubeMesh.position.set(CUBE_CX, CUBE_SIZE / 2, CUBE_CZ);
       cubeMesh.receiveShadow = true;
       cubeMesh.castShadow = true;
       scene.add(cubeMesh);
-      // 外周エッジ (6 面の外形黒線)
+      _fixedCubeMesh = cubeMesh;
+      // 外周エッジ (12 本の立方体外形黒線、scale.y 連動でそのまま伸縮)
       const cubeEdges = new THREE.EdgesGeometry(cubeGeom, 1);
-      const cubeEdgeMat = new THREE.LineBasicMaterial({ color: 0x000000 });
-      const cubeEdgeLines = new THREE.LineSegments(cubeEdges, cubeEdgeMat);
+      const cubeEdgeLines = new THREE.LineSegments(cubeEdges, new THREE.LineBasicMaterial({ color: 0x000000 }));
       cubeMesh.add(cubeEdgeLines);
-      // 1m 間隔の内部格子線 (各面にロの字 + 1m 線を描画)
-      //   立方体 3m × 3m × 3m → 1m 間隔 = 各面に横 2 本 + 縦 2 本 = 4 本 × 6 面 = 24 セグメント
-      //   ただし 6 面の交線で重複するので実質 12 面エッジ (外周) + 内部 12 本
-      const gridLinesVerts = [];
-      const half = CUBE_SIZE / 2;   // 1.5
-      const step = 1;
-      // X 軸方向の線 (各 Y と Z のクロス)
-      for (let i = 1; i < CUBE_SIZE / step; i++) {
-        const t = -half + i * step;
-        // +Y face 上面 (y=+half)
-        gridLinesVerts.push(-half, half, t,    half, half, t);   // Z 固定
-        gridLinesVerts.push(t, half, -half,    t, half, half);   // X 固定
-        // -Y face 下面
-        gridLinesVerts.push(-half, -half, t,   half, -half, t);
-        gridLinesVerts.push(t, -half, -half,   t, -half, half);
-        // +Z face 前面
-        gridLinesVerts.push(-half, t, half,    half, t, half);
-        gridLinesVerts.push(t, -half, half,    t, half, half);
-        // -Z face 後面
-        gridLinesVerts.push(-half, t, -half,   half, t, -half);
-        gridLinesVerts.push(t, -half, -half,   t, half, -half);
-        // +X face 右面
-        gridLinesVerts.push(half, t, -half,    half, t, half);
-        gridLinesVerts.push(half, -half, t,    half, half, t);
-        // -X face 左面
-        gridLinesVerts.push(-half, t, -half,   -half, t, half);
-        gridLinesVerts.push(-half, -half, t,   -half, half, t);
-      }
+      // 内部 1m グリッド (scene 直下に配置、毎フレーム world 座標で再生成)
       const gridGeom = new THREE.BufferGeometry();
-      gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(gridLinesVerts, 3));
-      const gridMat = new THREE.LineBasicMaterial({ color: 0x000000 });
-      const gridMesh = new THREE.LineSegments(gridGeom, gridMat);
-      cubeMesh.add(gridMesh);
+      gridGeom.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+      const gridMesh = new THREE.LineSegments(gridGeom, new THREE.LineBasicMaterial({ color: 0x000000 }));
+      gridMesh.name = 'fixed-cube-grid';
+      gridMesh.frustumCulled = false;
+      scene.add(gridMesh);
+      _fixedCubeGridGeom = gridGeom;
       if (typeof log === 'function') {
-        log('[fixed-cube] 3x3x3 @(' + CUBE_CX + ',0,' + CUBE_CZ + ') with 1m grid', 'ok');
+        log('[fixed-cube] 3x3 base @(' + CUBE_CX + ',0,' + CUBE_CZ + '), h anim 1-6m / 4s', 'ok');
       }
     })();
+    // 内部グリッド再生成 (高さ h に応じて 1m 間隔の線を world 座標で再構築)
+    function _rebuildFixedCubeGrid(h) {
+      if (!_fixedCubeGridGeom) return;
+      const verts = [];
+      const halfXZ = CUBE_SIZE / 2;
+      const cx = CUBE_CX, cz = CUBE_CZ;
+      // 内部 X 座標 (外周 edge は cubeEdgeLines が担当、ここでは内部のみ)
+      const xInner = []; for (let x = -halfXZ + 1; x < halfXZ - 1e-6; x += 1) xInner.push(x);
+      const zInner = xInner.slice();
+      // 内部 Y 座標 (h に応じて変動、1m 間隔)
+      const yInner = []; for (let y = 1; y < h - 1e-6; y += 1) yInner.push(y);
+      // Top face (y=h) 内部 1m 格子
+      for (const z of zInner) { verts.push(cx - halfXZ, h, cz + z, cx + halfXZ, h, cz + z); }
+      for (const x of xInner) { verts.push(cx + x, h, cz - halfXZ, cx + x, h, cz + halfXZ); }
+      // Bottom face (y=0)
+      for (const z of zInner) { verts.push(cx - halfXZ, 0, cz + z, cx + halfXZ, 0, cz + z); }
+      for (const x of xInner) { verts.push(cx + x, 0, cz - halfXZ, cx + x, 0, cz + halfXZ); }
+      // Front face (z=+halfXZ)
+      for (const y of yInner) { verts.push(cx - halfXZ, y, cz + halfXZ, cx + halfXZ, y, cz + halfXZ); }
+      for (const x of xInner) { verts.push(cx + x, 0, cz + halfXZ, cx + x, h, cz + halfXZ); }
+      // Back face (z=-halfXZ)
+      for (const y of yInner) { verts.push(cx - halfXZ, y, cz - halfXZ, cx + halfXZ, y, cz - halfXZ); }
+      for (const x of xInner) { verts.push(cx + x, 0, cz - halfXZ, cx + x, h, cz - halfXZ); }
+      // Right face (x=+halfXZ)
+      for (const y of yInner) { verts.push(cx + halfXZ, y, cz - halfXZ, cx + halfXZ, y, cz + halfXZ); }
+      for (const z of zInner) { verts.push(cx + halfXZ, 0, cz + z, cx + halfXZ, h, cz + z); }
+      // Left face (x=-halfXZ)
+      for (const y of yInner) { verts.push(cx - halfXZ, y, cz - halfXZ, cx - halfXZ, y, cz + halfXZ); }
+      for (const z of zInner) { verts.push(cx - halfXZ, 0, cz + z, cx - halfXZ, h, cz + z); }
+      _fixedCubeGridGeom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    }
+    // 毎フレーム tick (updaters に後で push): scale.y + position.y + grid 再生成
+    function _fixedCubeTick() {
+      if (!_fixedCubeMesh) return;
+      const t = (performance.now() / 1000) % (CUBE_HALF_PERIOD * 2);  // 0..4s
+      const phase = t < CUBE_HALF_PERIOD
+        ? (t / CUBE_HALF_PERIOD)                     // 拡大 phase 0..1
+        : (2 - t / CUBE_HALF_PERIOD);                // 縮小 phase 1..0
+      const eased = 0.5 - 0.5 * Math.cos(phase * Math.PI);   // sin ベース ease-in-out
+      const h = CUBE_H_MIN + (CUBE_H_MAX - CUBE_H_MIN) * eased;
+      _fixedCubeMesh.scale.y = h / CUBE_SIZE;
+      _fixedCubeMesh.position.y = h / 2;
+      _rebuildFixedCubeGrid(h);
+    }
+    window.__fixedCubeTick = _fixedCubeTick;
 
     // ===== Shibuya ラジアルウェーブ (案 X: 床面マテリアル方式 + Pulse 発火式) =====
     //   床面と同じ Y レベルの薄い平面 (100m × 100m) に 1 枚の ShaderMaterial を貼り、
@@ -8494,6 +8520,8 @@
     // Shibuya ラジアルウェーブ: 毎フレーム uTime 進行 + 2.5 秒毎のランダム色更新
     //   themeRestrict により Shibuya 時のみ visible、tick は visible 時のみ処理 (アイドル時コスト≒0)
     if (typeof window.__radialWaveTick === 'function') updaters.push(window.__radialWaveTick);
+    // 固定立方体のアニメーション tick (高さ 1m↔6m、sin ease、全周期 4s)
+    if (typeof window.__fixedCubeTick === 'function') updaters.push(window.__fixedCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用
     updaters.push(_physicsTick);
     // スプレー発射 tick (press 継続中 + 4 秒経過で発射)
