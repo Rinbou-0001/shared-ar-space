@@ -102,10 +102,9 @@
       window.innerWidth / window.innerHeight,
       0.005, 500   // near 5mm: canvasBox (奥行 2cm、base から 2cm 前方) を近接表示可能に
     );
-    // 全ロール共通: 入室座標 (0, 1, 0)、初期回転 Yaw=-90°, Pitch=0, Roll=0
-    //   Euler(pitch=0, yaw=-π/2, roll=0, 'YXZ') → +X 方向を見る
+    // 全ロール共通: 入室座標 (0, 1.5, 0)、初期回転 Yaw=-130°, Pitch=0, Roll=0
     const SPAWN_POS = { x: 0, y: 1.5, z: 0 };
-    const INIT_YAW = -Math.PI / 2;   // -90°
+    const INIT_YAW = -130 * Math.PI / 180;   // -130°
     const INIT_PITCH = 0;
     const INIT_ROLL = 0;
     camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
@@ -1386,6 +1385,67 @@
     scene.add(majorGrid);
     const monoGrid = grid;             // 参照互換 (dummy)
     const monoMajorGrid = majorGrid;   // 参照互換 (dummy)
+
+    // ===== 固定立方体 (3m × 3m × 3m、中心 XZ = (6.5, 5.5)、床面接地) =====
+    //   ・mesh.position.y = 1.5 で bottom が Y=0 に接地、top が Y=3
+    //   ・白面 + 黒 EdgesGeometry (6 面の外周) + 1m 間隔の格子線 (12 セグメント × 3 面分) で "1m グリッド"
+    //   ・常時表示 (themeRestrict なし、効果に関係なく表示)
+    (function _buildFixedCube() {
+      const CUBE_SIZE = 3;        // 一辺 (m)
+      const CUBE_CX = 6.5;
+      const CUBE_CZ = 5.5;
+      const cubeGeom = new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE);
+      const cubeMat  = new THREE.MeshStandardMaterial({
+        color: 0xffffff, roughness: 0.6, metalness: 0.0,
+      });
+      const cubeMesh = new THREE.Mesh(cubeGeom, cubeMat);
+      cubeMesh.name = 'fixed-cube-6.5-5.5';
+      cubeMesh.position.set(CUBE_CX, CUBE_SIZE / 2, CUBE_CZ);   // 床面接地 (bottom = Y=0)
+      cubeMesh.receiveShadow = true;
+      cubeMesh.castShadow = true;
+      scene.add(cubeMesh);
+      // 外周エッジ (6 面の外形黒線)
+      const cubeEdges = new THREE.EdgesGeometry(cubeGeom, 1);
+      const cubeEdgeMat = new THREE.LineBasicMaterial({ color: 0x000000 });
+      const cubeEdgeLines = new THREE.LineSegments(cubeEdges, cubeEdgeMat);
+      cubeMesh.add(cubeEdgeLines);
+      // 1m 間隔の内部格子線 (各面にロの字 + 1m 線を描画)
+      //   立方体 3m × 3m × 3m → 1m 間隔 = 各面に横 2 本 + 縦 2 本 = 4 本 × 6 面 = 24 セグメント
+      //   ただし 6 面の交線で重複するので実質 12 面エッジ (外周) + 内部 12 本
+      const gridLinesVerts = [];
+      const half = CUBE_SIZE / 2;   // 1.5
+      const step = 1;
+      // X 軸方向の線 (各 Y と Z のクロス)
+      for (let i = 1; i < CUBE_SIZE / step; i++) {
+        const t = -half + i * step;
+        // +Y face 上面 (y=+half)
+        gridLinesVerts.push(-half, half, t,    half, half, t);   // Z 固定
+        gridLinesVerts.push(t, half, -half,    t, half, half);   // X 固定
+        // -Y face 下面
+        gridLinesVerts.push(-half, -half, t,   half, -half, t);
+        gridLinesVerts.push(t, -half, -half,   t, -half, half);
+        // +Z face 前面
+        gridLinesVerts.push(-half, t, half,    half, t, half);
+        gridLinesVerts.push(t, -half, half,    t, half, half);
+        // -Z face 後面
+        gridLinesVerts.push(-half, t, -half,   half, t, -half);
+        gridLinesVerts.push(t, -half, -half,   t, half, -half);
+        // +X face 右面
+        gridLinesVerts.push(half, t, -half,    half, t, half);
+        gridLinesVerts.push(half, -half, t,    half, half, t);
+        // -X face 左面
+        gridLinesVerts.push(-half, t, -half,   -half, t, half);
+        gridLinesVerts.push(-half, -half, t,   -half, half, t);
+      }
+      const gridGeom = new THREE.BufferGeometry();
+      gridGeom.setAttribute('position', new THREE.Float32BufferAttribute(gridLinesVerts, 3));
+      const gridMat = new THREE.LineBasicMaterial({ color: 0x000000 });
+      const gridMesh = new THREE.LineSegments(gridGeom, gridMat);
+      cubeMesh.add(gridMesh);
+      if (typeof log === 'function') {
+        log('[fixed-cube] 3x3x3 @(' + CUBE_CX + ',0,' + CUBE_CZ + ') with 1m grid', 'ok');
+      }
+    })();
 
     // ===== Shibuya ラジアルウェーブ (案 X: 床面マテリアル方式 + Pulse 発火式) =====
     //   床面と同じ Y レベルの薄い平面 (100m × 100m) に 1 枚の ShaderMaterial を貼り、
