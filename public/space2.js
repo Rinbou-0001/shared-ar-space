@@ -1568,7 +1568,8 @@
       geometry.setIndex(indices);
       const material = new THREE.ShaderMaterial({
         // 案 B: depthTest: false で深度競合そのものを回避。renderOrder=10 で描画順を保証
-        transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+        // 案 X: DoubleSide → FrontSide に変更 (奥面の二重描画を排除、立方体の白面が透過しない)
+        transparent: true, depthWrite: false, depthTest: false, side: THREE.FrontSide,
         uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(color) }, uEnabled: { value: 1 } },
         vertexShader: 'attribute vec4 waveCoord; varying vec4 vWave; void main(){vWave=waveCoord;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
         fragmentShader:
