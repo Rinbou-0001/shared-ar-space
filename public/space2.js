@@ -1676,7 +1676,7 @@
       if (typeof log === 'function') log('[video-cube-pool] initialized N=' + VIDEO_CUBE_POOL_SIZE, 'ok');
     })();
 
-    window.__videoCubeSpawn = function(data) {
+    window.__videoCubeSpawn = function(data, colorHex) {
       if (!data || typeof data.target !== 'string') return;
       const vid = data.target;
       const posX = (typeof data.posX === 'number') ? data.posX : 0;
@@ -1690,7 +1690,6 @@
         cube = _videoCubes.find(c => c.state === 'free');
         if (!cube) {
           cube = _videoCubes.reduce((o, c) => (o.birthT < c.birthT) ? o : c);
-          // 古い cube を即時解放 (fade-out スキップ)
           if (typeof log === 'function') log('[video-cube] pool full, evict ' + cube.videoId, 'warn');
         }
       }
@@ -1705,7 +1704,14 @@
       cube.wave.group.visible = true;
       cube.mesh.position.set(posX, 0, posZ);
       cube.wave.group.position.set(posX, 0, posZ);
-      if (typeof log === 'function') log('[video-cube] spawn vid=' + vid.slice(0,8) + ' @(' + posX.toFixed(1) + ',' + posZ.toFixed(1) + ') speed=' + speed, 'ok');
+      // BandWave 色を radial wave と共通化 (引数 colorHex で指定、省略時はデフォルト黄緑維持)
+      if (typeof colorHex === 'number' && cube.wave && cube.wave.material && cube.wave.material.uniforms.uColor) {
+        cube.wave.material.uniforms.uColor.value.setHex(colorHex);
+      }
+      if (typeof log === 'function') {
+        const colorStr = (typeof colorHex === 'number') ? '#' + colorHex.toString(16).padStart(6, '0') : 'default';
+        log('[video-cube] spawn vid=' + vid.slice(0,8) + ' @(' + posX.toFixed(1) + ',' + posZ.toFixed(1) + ') speed=' + speed + ' color=' + colorStr, 'ok');
+      }
     };
 
     window.__videoCubeSpeed = function(data) {
@@ -1871,14 +1877,17 @@
     }
     // 外部から呼び出す pulse 発火 (siteAction 受信時など)
     //   ・空きスロット or 最古スロットを round-robin で上書き
-    //   ・pulse ごとにランダム色を割り当て
+    //   ・引数 colorHexOverride が与えられたらその色を使用 (動画連動 cube-spawn 時など)、
+    //     省略時はランダムプリセット
     //   ・uniform 側も同期更新
-    function _fireRadialPulse() {
+    function _fireRadialPulse(colorHexOverride) {
       if (!_radialWave) return;
       try {
         const slot = _radialPulseNext % RADIAL_PULSE_COUNT;
         _radialPulseNext++;
-        const colorHex = RADIAL_COLOR_PRESETS[Math.floor(Math.random() * RADIAL_COLOR_PRESETS.length)];
+        const colorHex = (typeof colorHexOverride === 'number')
+          ? colorHexOverride
+          : RADIAL_COLOR_PRESETS[Math.floor(Math.random() * RADIAL_COLOR_PRESETS.length)];
         _radialPulseColors[slot].setHex(colorHex);
         _radialPulseBirths[slot] = _radialWave.mat.uniforms.uTime.value;
         // uniform は配列を更新したら needsUpdate 不要 (ShaderMaterial は自動反映)
@@ -1902,6 +1911,18 @@
     _initRadialWave();
     window.__radialWaveTick = _radialWaveTick;
     window.__fireRadialPulse = _fireRadialPulse;
+    // videoId (string) から RADIAL_COLOR_PRESETS のインデックスを決定論的に導出
+    //   同一 videoId なら必ず同じ色が選ばれる → radial wave と BandWave の色を一致させる
+    window.__radialColorFromVideoId = function(vid) {
+      if (typeof vid !== 'string' || !vid) return RADIAL_COLOR_PRESETS[0];
+      let hash = 0;
+      for (let i = 0; i < vid.length; i++) {
+        hash = ((hash << 5) - hash) + vid.charCodeAt(i);
+        hash |= 0;
+      }
+      const idx = Math.abs(hash) % RADIAL_COLOR_PRESETS.length;
+      return RADIAL_COLOR_PRESETS[idx];
+    };
 
     // ===== 効果11: Shibuya ポリゴン街並みタイルへの色伝播 (床面 radial wave と完全同期) =====
     //   ・ onBeforeCompile で既存マテリアルに shader 注入 (texture/lighting/shadow 保持)
@@ -8488,14 +8509,28 @@
         try {
           const act = (typeof data.action === 'string') ? data.action : '?';
           // 動画立方体プール連動 (優先ハンドリング、他エフェクトと独立)
-          if (act === 'cube-spawn' && typeof window.__videoCubeSpawn === 'function') {
-            window.__videoCubeSpawn(data);
+          if (act === 'cube-spawn') {
+            // videoId から決定論的に色を決定 → radial pulse と BandWave 両方で共通使用
+            const vid = (typeof data.target === 'string') ? data.target : '';
+            const colorHex = (typeof window.__radialColorFromVideoId === 'function')
+              ? window.__radialColorFromVideoId(vid)
+              : 0xffffff;
+            // cube をスポーン後、その BandWave uColor を同じ色に上書き
+            if (typeof window.__videoCubeSpawn === 'function') {
+              window.__videoCubeSpawn(data, colorHex);
+            }
+            // radial wave も同色で発火 (ランダムではなく videoId 連動)
+            if (typeof window.__fireRadialPulse === 'function') {
+              window.__fireRadialPulse(colorHex);
+            }
           } else if (act === 'cube-speed' && typeof window.__videoCubeSpeed === 'function') {
             window.__videoCubeSpeed(data);
           } else if (act === 'cube-despawn' && typeof window.__videoCubeDespawn === 'function') {
             window.__videoCubeDespawn(data);
+          } else if (act === 'video-select' || act === 'recommendation-select') {
+            // 動画選択系は cube-spawn が同時に来るので radial は skip (色の二重発火回避)
           } else {
-            // 通常の siteAction: radial wave 発火
+            // logo-tap, chip, nav, search, scroll, generic 等: ランダム色で radial wave 発火
             if (typeof window.__fireRadialPulse === 'function') {
               window.__fireRadialPulse();
             }
