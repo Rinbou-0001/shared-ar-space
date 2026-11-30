@@ -13,6 +13,98 @@
   let myId = null;
   const iframe = document.getElementById('site-frame');
 
+  // ===== 画面内 radial wave (2D canvas オーバーレイ) =====
+  //   ・短辺 12 分割のセルグリッドで動画選択時に 1 発発火
+  //   ・pulse 中心 = タップ位置、色 = videoId ハッシュから RADIAL_COLOR_PRESETS に決定論選択
+  //   ・pointer-events: none で iframe 操作を妨げない
+  //   ・ローカルのみ描画 (サーバー broadcast なし)
+  const RW2D = {
+    canvas: null, ctx: null,
+    cols: 12, rows: 0, cellPx: 0,
+    pulses: [],
+    lastTap: { x: 0, y: 0 },
+    // 3D 側の RADIAL_COLOR_PRESETS と同一順・同一値
+    COLORS: [0x22d3ee, 0xf472b6, 0xa78bfa, 0xfacc15, 0x4ade80,
+             0xf97316, 0x60a5fa, 0xef4444, 0xec4899, 0x14b8a6],
+    PULSE_LIFETIME: 3.0,    // sec
+    PULSE_SPEED: 10,        // cells/sec
+    RING_WIDTH: 2.5,        // cells
+    MAX_PULSES: 4,
+  };
+  function _rw2dColorFromVideoId(vid) {
+    if (!vid) return RW2D.COLORS[0];
+    let hash = 0;
+    for (let i = 0; i < vid.length; i++) {
+      hash = ((hash << 5) - hash) + vid.charCodeAt(i);
+      hash |= 0;
+    }
+    return RW2D.COLORS[Math.abs(hash) % RW2D.COLORS.length];
+  }
+  function _rw2dResize() {
+    if (!RW2D.canvas) return;
+    RW2D.canvas.width = window.innerWidth;
+    RW2D.canvas.height = window.innerHeight;
+    const shortEdge = Math.min(window.innerWidth, window.innerHeight);
+    RW2D.cellPx = shortEdge / 12;
+    RW2D.cols = Math.ceil(window.innerWidth / RW2D.cellPx);
+    RW2D.rows = Math.ceil(window.innerHeight / RW2D.cellPx);
+  }
+  function _rw2dFirePulse(tapX, tapY, videoId) {
+    if (!RW2D.ctx) return;
+    const cx = tapX / RW2D.cellPx;
+    const cy = tapY / RW2D.cellPx;
+    const color = _rw2dColorFromVideoId(videoId);
+    RW2D.pulses.push({
+      cx: cx, cy: cy,
+      birthT: performance.now() / 1000,
+      r: (color >> 16) & 0xff, g: (color >> 8) & 0xff, b: color & 0xff,
+    });
+    while (RW2D.pulses.length > RW2D.MAX_PULSES) RW2D.pulses.shift();
+  }
+  function _rw2dRender() {
+    requestAnimationFrame(_rw2dRender);
+    const ctx = RW2D.ctx;
+    if (!ctx) return;
+    const now = performance.now() / 1000;
+    ctx.clearRect(0, 0, RW2D.canvas.width, RW2D.canvas.height);
+    // 期限切れ pulse 削除
+    RW2D.pulses = RW2D.pulses.filter(p => (now - p.birthT) < RW2D.PULSE_LIFETIME);
+    if (RW2D.pulses.length === 0) return;
+    const cellPx = RW2D.cellPx;
+    for (let i = 0; i < RW2D.cols; i++) {
+      for (let j = 0; j < RW2D.rows; j++) {
+        const ccx = i + 0.5, ccy = j + 0.5;
+        let bestAlpha = 0, bestR = 0, bestG = 0, bestB = 0;
+        for (const p of RW2D.pulses) {
+          const age = now - p.birthT;
+          const radius = age * RW2D.PULSE_SPEED;
+          const dist = Math.hypot(ccx - p.cx, ccy - p.cy);
+          const ringDist = Math.abs(dist - radius);
+          const ring = Math.max(0, 1 - ringDist / RW2D.RING_WIDTH);
+          const lifeFade = 1 - age / RW2D.PULSE_LIFETIME;
+          const alpha = ring * lifeFade;
+          if (alpha > bestAlpha) { bestAlpha = alpha; bestR = p.r; bestG = p.g; bestB = p.b; }
+        }
+        if (bestAlpha > 0.02) {
+          ctx.fillStyle = 'rgba(' + bestR + ',' + bestG + ',' + bestB + ',' + bestAlpha.toFixed(3) + ')';
+          ctx.fillRect(i * cellPx, j * cellPx, cellPx, cellPx);
+        }
+      }
+    }
+  }
+  // 初期化 (DOM 準備後)
+  function _rw2dInit() {
+    RW2D.canvas = document.getElementById('radial-wave-canvas');
+    if (!RW2D.canvas) return;
+    RW2D.ctx = RW2D.canvas.getContext('2d');
+    _rw2dResize();
+    RW2D.lastTap.x = window.innerWidth / 2;
+    RW2D.lastTap.y = window.innerHeight / 2;
+    window.addEventListener('resize', _rw2dResize);
+    requestAnimationFrame(_rw2dRender);
+  }
+  _rw2dInit();
+
   // Energy 計算用 state (space2.js Phase 1 とほぼ同一構造)
   const _env = {
     mouse: { x: 0, y: 0, lastX: 0, lastY: 0, prevSpeed: 0 },
@@ -152,7 +244,17 @@
   function attachSpecificListeners(doc) {
     // 既存 body に delegation (navigate のたびに doc.body が新しくなる場合は再 attach 必要だが、
     //   iframe.load で attachToIframe が再度呼ばれるためそこで処理)
+    // --- タップ位置トラッキング (2D radial wave 発火位置に使用) ---
+    //   iframe と parent canvas が共に全画面位置 (0,0) のため event.clientX/Y がそのまま canvas 座標
+    doc.body.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches[0]) {
+        RW2D.lastTap.x = e.touches[0].clientX;
+        RW2D.lastTap.y = e.touches[0].clientY;
+      }
+    }, { capture: true, passive: true });
     doc.body.addEventListener('click', (e) => {
+      // 常に click 位置を記録 (touchstart より後の pointer event にも対応)
+      if (typeof e.clientX === 'number') { RW2D.lastTap.x = e.clientX; RW2D.lastTap.y = e.clientY; }
       // 推薦動画 (watch ページのサイドバー) — .video-card より先に判定 (.recommend 内に .video-card は無いが順序で保護)
       const rec = e.target.closest && e.target.closest('.recommend');
       if (rec) {
@@ -320,7 +422,9 @@
                 posZ: +pos.posZ.toFixed(2),
                 speed: 1.0,
               });
-              log(kind + '-nav ' + vid + ' spawn @(' + pos.posX.toFixed(1) + ',' + pos.posZ.toFixed(1) + ')');
+              // ローカル画面上の radial wave 発火 (tap 位置 + videoId ハッシュ色)
+              try { _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, vid); } catch(_) {}
+              log(kind + '-nav ' + vid + ' spawn @(' + pos.posX.toFixed(1) + ',' + pos.posZ.toFixed(1) + ') + rw2d @(' + RW2D.lastTap.x.toFixed(0) + ',' + RW2D.lastTap.y.toFixed(0) + ')');
               _lastSpeedKey = null;   // 直後の速度ポーリングで同期
             }
           } else {
