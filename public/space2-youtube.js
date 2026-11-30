@@ -49,17 +49,29 @@
     RW2D.cols = Math.ceil(window.innerWidth / RW2D.cellPx);
     RW2D.rows = Math.ceil(window.innerHeight / RW2D.cellPx);
   }
-  function _rw2dFirePulse(tapX, tapY, videoId) {
+  function _rw2dFirePulse(tapX, tapY, videoId, colorOverride) {
     if (!RW2D.ctx) return;
     const cx = tapX / RW2D.cellPx;
     const cy = tapY / RW2D.cellPx;
-    const color = _rw2dColorFromVideoId(videoId);
+    const color = (typeof colorOverride === 'number')
+      ? colorOverride
+      : _rw2dColorFromVideoId(videoId);
     RW2D.pulses.push({
       cx: cx, cy: cy,
       birthT: performance.now() / 1000,
       r: (color >> 16) & 0xff, g: (color >> 8) & 0xff, b: color & 0xff,
     });
     while (RW2D.pulses.length > RW2D.MAX_PULSES) RW2D.pulses.shift();
+  }
+  // 画面端から発火するランダム位置ピッカー (他クライアントからの channel-subscribe/like 受信時に使用)
+  function _rw2dPickEdgePos() {
+    const side = Math.floor(Math.random() * 4);
+    switch (side) {
+      case 0: return { x: Math.random() * window.innerWidth, y: 0 };                     // top
+      case 1: return { x: window.innerWidth,                y: Math.random() * window.innerHeight };  // right
+      case 2: return { x: Math.random() * window.innerWidth, y: window.innerHeight };     // bottom
+      default: return { x: 0,                                y: Math.random() * window.innerHeight }; // left
+    }
   }
   function _rw2dRender() {
     requestAnimationFrame(_rw2dRender);
@@ -255,6 +267,42 @@
     doc.body.addEventListener('click', (e) => {
       // 常に click 位置を記録 (touchstart より後の pointer event にも対応)
       if (typeof e.clientX === 'number') { RW2D.lastTap.x = e.clientX; RW2D.lastTap.y = e.clientY; }
+
+      // ===== チャンネル登録ボタン (orange radial wave、新規 ON のみ) =====
+      //   YouTube UI v4: 未登録=「btn red」+「チャンネル登録」、登録済=「btn secondary」+「登録済み」
+      //   classList.contains('red') で新規登録クリックを判定
+      const subBtn = e.target.closest && e.target.closest('[data-subscribe]');
+      if (subBtn) {
+        const isNewSubscribe = subBtn.classList.contains('red');
+        if (isNewSubscribe) {
+          _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, null, 0xf97316);   // orange
+          emitSiteAction({
+            action: 'channel-subscribe',
+            target: (subBtn.getAttribute('data-subscribe') || '').slice(0, 48),
+          });
+          log('channel-subscribe (NEW) → wave orange');
+        }
+        // 既存の video-card 等への伝搬は不要 (ボタンのみ、return しないが先行処理で十分)
+        return;
+      }
+
+      // ===== いいねボタン (pink radial wave、新規 ON のみ) =====
+      //   YouTube UI v4: いいね済=「action-pill on」、未いいね=「action-pill」のみ
+      //   classList.contains('on') の反転で新規いいねクリックを判定
+      const likeBtn = e.target.closest && e.target.closest('[data-like]');
+      if (likeBtn) {
+        const isNewLike = !likeBtn.classList.contains('on');
+        if (isNewLike) {
+          _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, null, 0xec4899);   // pink
+          emitSiteAction({
+            action: 'channel-like',
+            target: (likeBtn.getAttribute('data-like') || '').slice(0, 48),
+          });
+          log('channel-like (NEW) → wave pink');
+        }
+        return;
+      }
+
       // 推薦動画 (watch ページのサイドバー) — .video-card より先に判定 (.recommend 内に .video-card は無いが順序で保護)
       const rec = e.target.closest && e.target.closest('.recommend');
       if (rec) {
@@ -555,6 +603,23 @@
       socket.on('disconnect', () => {
         setStatus('切断');
         log('socket disconnected');
+      });
+      // 他クライアントが発火した siteAction を受信 → 画面端からランダム位置で 2D radial wave 発火
+      //   対応: channel-subscribe (orange) / channel-like (pink)
+      //   自分の emit は data.clientId === socket.id で除外
+      socket.on('siteAction', (data) => {
+        try {
+          if (!data || typeof data !== 'object') return;
+          if (data.clientId && data.clientId === socket.id) return;   // 自分の emit は無視
+          const act = data.action;
+          if (act === 'channel-subscribe' || act === 'channel-like') {
+            const color = (act === 'channel-subscribe') ? 0xf97316 : 0xec4899;
+            const pos = _rw2dPickEdgePos();
+            _rw2dFirePulse(pos.x, pos.y, null, color);
+            const cid = (data.clientId || '?').slice(0, 6);
+            log('[remote-wave] ' + act + ' from edge by ' + cid);
+          }
+        } catch (err) { log('siteAction recv err: ' + err.message); }
       });
     } catch (err) {
       setStatus('socket err');

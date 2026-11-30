@@ -607,7 +607,9 @@ io.on('connection', (socket) => {
   const ALLOWED_SITE_ACTIONS = new Set([
     'video-select', 'logo-tap', 'category', 'nav', 'recommendation-select', 'search', 'scroll', 'generic',
     // 動画連動立方体プール用
-    'cube-spawn', 'cube-speed', 'cube-despawn'
+    'cube-spawn', 'cube-speed', 'cube-despawn',
+    // チャンネル登録・いいね連動 radial wave
+    'channel-subscribe', 'channel-like'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;

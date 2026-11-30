@@ -8529,6 +8529,16 @@
             window.__videoCubeSpeed(data);
           } else if (act === 'cube-despawn' && typeof window.__videoCubeDespawn === 'function') {
             window.__videoCubeDespawn(data);
+          } else if (act === 'channel-subscribe') {
+            // チャンネル登録 (新規 ON) → 原点から orange radial wave
+            if (typeof window.__fireRadialPulse === 'function') {
+              window.__fireRadialPulse(0xf97316);
+            }
+          } else if (act === 'channel-like') {
+            // チャンネルいいね (新規 ON) → 原点から pink radial wave
+            if (typeof window.__fireRadialPulse === 'function') {
+              window.__fireRadialPulse(0xec4899);
+            }
           } else if (act === 'video-select' || act === 'recommendation-select') {
             // 動画選択系は cube-spawn が同時に来るので radial は skip (色の二重発火回避)
           } else {
