@@ -1259,7 +1259,7 @@
           sceneAmbient.intensity = 0.0;
           hemiLight.intensity = 0.6;
           dirLight.color.setHex(0xfff5e6);
-          dirLight.intensity = 2.5;
+          dirLight.intensity = 1.15;
           dirLight.position.set(100, 200, -100);   // 原点視点から立方体を見た時、左側 (+X, -Z) から照射
           if (typeof log === 'function') log('[effect14] daylight ON (hemi + warm sun from left)', 'ok');
         } else {
