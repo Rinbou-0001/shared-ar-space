@@ -1731,16 +1731,18 @@
       if (typeof log === 'function') log('[video-cube] despawn vid=' + data.target.slice(0,8), 'ok');
     };
 
-    // 毎フレーム tick: 高さアニメ (全 cube 共通位相) + fadeScale + BandWave 速度連動
+    // 毎フレーム tick: 高さアニメ (cube ごとの出現時刻基準で独立) + fadeScale + BandWave 速度連動
     function _videoCubeTick(dt) {
       const now = performance.now() / 1000;
-      // 高さアニメ (全 cube 同位相、固定立方体と同じ 4s 周期 sin ease)
-      const animT = now % (VC_HALF_PERIOD * 2);
-      const phase = animT < VC_HALF_PERIOD ? (animT / VC_HALF_PERIOD) : (2 - animT / VC_HALF_PERIOD);
-      const eased = 0.5 - 0.5 * Math.cos(phase * Math.PI);
-      const h = VC_H_MIN + (VC_H_MAX - VC_H_MIN) * eased;
       for (const c of _videoCubes) {
         if (c.state === 'free') continue;
+        // ★ 立方体ごとの出現時刻 (c.birthT) を基準に経過時間を計算 → 各 cube が独立に伸縮
+        //   出現時点で h=1m (最小) から始まり、2s で頂点 6m、4s で 1 周期完了を繰り返す
+        const elapsed = now - c.birthT;
+        const animT = elapsed % (VC_HALF_PERIOD * 2);
+        const phase = animT < VC_HALF_PERIOD ? (animT / VC_HALF_PERIOD) : (2 - animT / VC_HALF_PERIOD);
+        const eased = 0.5 - 0.5 * Math.cos(phase * Math.PI);
+        const h = VC_H_MIN + (VC_H_MAX - VC_H_MIN) * eased;
         // fade 計算
         if (c.state === 'fade-in') {
           c.fadeScale = Math.min(1, (now - c.fadeStartT) / VC_FADE_IN_SEC);
