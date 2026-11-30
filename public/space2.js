@@ -1276,6 +1276,277 @@
       }
     };
 
+    // ========== 効果15: Information Space 360 ==========
+    //   ・自分視点の正面にランダム位置で平面スプライトをスポーン、寿命 life s で fade-in/out
+    //   ・32 種 procedural CanvasTexture + 最大 30 件の live テクスチャキャッシュ
+    //   ・7 種の登場パターン (0=瞬間/1=拡大/2=スライド/3=横展開/4=連続複製/5=段階的/mix=0-5 ランダム)
+    //   ・設定値はサーバーから info360Config で受信、全クライアント同期
+    //   ・ライブ投稿は siteAction 'info360-post' で受信 (payload = {platform, text, ...})
+    //   ・効果 15 ON 時のみ active、OFF で全 sprite クリア
+    const _info360 = {
+      enabled: false,
+      config: { rate: 14, size: 100, speed: 100, limit: 500, life: 5, fade: 1, pattern: 'mix', idle: true, ratio: 30 },
+      scene: null, geo: null, mats: [], liveMap: new Map(), liveOrder: [],
+      objects: [], credit: 0,
+      lastYaw: 0, lastPitch: 0, trail: 0,
+      palette: ['#0257CF','#286DB8','#438DC5','#76A8CF','#C72F26','#F93B28','#D95745','#DB8272','#087FAD','#219AC4','#48AFCB','#83C4D5','#B52F63','#D74778','#D66A91','#D99CB2','#BC851B','#D9A52B','#E5C33D','#E5D17D','#267C59','#36996D','#60AF83','#91C4A4','#483A91','#6550B0','#8973C1','#B0A0D3'],
+    };
+    const _info360Rand = (a, b) => a + Math.random() * (b - a);
+    const _info360Pick = (a) => a[Math.floor(Math.random() * a.length)];
+    function _info360Texture(i) {
+      const c = document.createElement('canvas');
+      c.width = 384; c.height = 240;
+      const g = c.getContext('2d');
+      const kind = i % 8;
+      g.fillStyle = ['#ddd','#1010a0','#181818','#eee','#eee','#ddd','#eee','#eee'][kind];
+      g.fillRect(0, 0, 384, 240);
+      g.font = '15px monospace';
+      if (kind === 4) {
+        const gr = g.createLinearGradient(0, 0, 0, 240);
+        gr.addColorStop(0, '#29167a'); gr.addColorStop(.6, '#d35a9c'); gr.addColorStop(1, '#151132');
+        g.fillStyle = gr; g.fillRect(0, 0, 384, 240);
+        g.fillStyle = '#ffb66c';
+        g.beginPath(); g.arc(192, 145, 53, Math.PI, 0); g.fill();
+      } else if (kind === 5) {
+        g.fillStyle = '#8cb5e9'; g.fillRect(0, 0, 384, 240);
+        for (let j = 0; j < 22; j++) { g.fillStyle = '#ffffff66'; g.beginPath(); g.ellipse(_info360Rand(0, 384), _info360Rand(0, 240), _info360Rand(20, 65), _info360Rand(8, 24), 0, 0, 7); g.fill(); }
+      } else if (kind === 6) {
+        g.fillStyle = '#111'; g.font = 'bold 29px monospace';
+        for (let j = 0; j < 6; j++) g.fillText(_info360Pick(['Message','Active','Where are you?','Is it real?']), 12, 35 + j * 34);
+      } else {
+        g.fillStyle = kind === 1 ? '#eee' : kind === 2 ? '#aaa' : '#222';
+        for (let j = 0; j < 9; j++) g.fillText(_info360Pick(['System information','Memory address 0x'+Math.floor(_info360Rand(1000,99999)),'Loading...','File not found','Network / Active','Please wait.','Process completed']), 12, 53 + j * 18);
+      }
+      if (kind !== 6) {
+        g.fillStyle = kind === 2 ? '#333' : '#262d90';
+        g.fillRect(3, 3, 378, 25);
+        g.fillStyle = 'white'; g.font = 'bold 15px monospace';
+        g.fillText(_info360Pick(['Message','System','Explorer','Information','Window']), 9, 21);
+        g.fillStyle = '#ddd'; g.fillRect(355, 6, 21, 19);
+        g.fillStyle = '#111'; g.fillText('x', 360, 21);
+        g.strokeStyle = '#888'; g.strokeRect(1, 1, 382, 238);
+      }
+      const t = new THREE.CanvasTexture(c);
+      if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
+    function _info360LiveTexture(d) {
+      // ライブ投稿テクスチャ: platform/text/handle/likes/replies/reposts を反映した投稿風 canvas
+      const c = document.createElement('canvas');
+      const g = c.getContext('2d');
+      c.width = 512;
+      const ig = d.platform === 'IG', yt = d.platform === 'YT';
+      const has = d.media && d.media !== 'none';
+      const x = ig ? 16 : 70;
+      const w = 512 - x - 16;
+      g.font = '20px sans-serif';
+      // text wrap
+      const lines = [];
+      let line = '';
+      const txtStr = String(d.text || '');
+      for (const ch of Array.from(txtStr)) {
+        if (ch === '\n') { lines.push(line); line = ''; continue; }
+        if (g.measureText(line + ch).width > w && line) { lines.push(line); line = ch; }
+        else line += ch;
+      }
+      if (line || !lines.length) lines.push(line);
+      const maxL = 12;
+      if (lines.length > maxL) { lines.length = maxL; lines[maxL - 1] = Array.from(lines[maxL - 1]).slice(0, -2).join('') + '…'; }
+      const mediaH = has ? (ig ? 300 : 220) : 0;
+      const bodyH = lines.length * 27;
+      c.height = 90 + bodyH + mediaH + (has ? 12 : 0) + 42;
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 512, c.height);
+      g.fillStyle = _info360Pick(_info360.palette);
+      g.beginPath(); g.arc(34, 34, 22, 0, Math.PI * 2); g.fill();
+      g.font = 'bold 20px sans-serif'; g.fillStyle = '#18212a'; g.fillText(String(d.name || 'Observer'), 70, 29, 390);
+      g.font = '15px sans-serif'; g.fillStyle = '#536471';
+      g.fillText(String(d.handle || (yt ? 'YouTube · 今' : ig ? 'Instagram · 今' : 'X · 今')), 70, 51, 390);
+      g.font = '16px sans-serif'; g.fillStyle = '#18212a'; g.fillText('•••', 475, 28);
+      let y = 79;
+      if (ig && has) {
+        g.fillStyle = _info360Pick(_info360.palette); g.fillRect(0, y, 512, mediaH);
+        y += mediaH + 12;
+      }
+      g.font = '20px sans-serif'; g.fillStyle = '#18212a';
+      for (const l of lines) { g.fillText(l, x, y + 20, 512 - x - 12); y += 27; }
+      if (!ig && has) {
+        g.fillStyle = _info360Pick(_info360.palette); g.fillRect(x, y, w, mediaH);
+        y += mediaH + 12;
+      }
+      g.font = '18px sans-serif'; g.fillStyle = '#536471';
+      const footer = ig ? ('♡ ' + d.likes + '     ◯ ' + d.replies + '     ↗      ♧')
+                    : yt ? ('♡ ' + d.likes + '      返信 ' + d.replies)
+                    : ('◯ ' + d.replies + '      ⇄ ' + d.reposts + '      ♡ ' + d.likes + '      ♧');
+      g.fillText(footer, x, y + 26);
+      const t = new THREE.CanvasTexture(c);
+      if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
+    function _info360Init() {
+      if (_info360.scene) return;
+      _info360.scene = new THREE.Group();
+      _info360.scene.name = 'info360-root';
+      _info360.scene.visible = false;
+      scene.add(_info360.scene);
+      _info360.geo = new THREE.PlaneGeometry(1, 1);
+      for (let i = 0; i < 32; i++) {
+        const t = _info360Texture(i);
+        _info360.mats.push(new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
+      }
+      if (typeof log === 'function') log('[info360] initialized (32 textures)', 'ok');
+    }
+    function _info360Spawn(now, forcedMat) {
+      if (!_info360.enabled) return;
+      const cfg = _info360.config;
+      // カメラ正面の frustum 内ランダム位置に平面を作成 (depth 7〜75m)
+      const aspect = camera.aspect || (window.innerWidth / window.innerHeight);
+      const halfY = THREE.MathUtils.degToRad((camera.fov || 75) / 2);
+      const halfX = Math.atan(Math.tan(halfY) * aspect);
+      const dir = new THREE.Vector3(
+        _info360Rand(-1, 1) * Math.tan(halfX) * 0.96,
+        _info360Rand(-1, 1) * Math.tan(halfY) * 0.96,
+        -1
+      ).normalize().applyQuaternion(camera.quaternion);
+      const depth = _info360Rand(7, 75);
+      const target = dir.multiplyScalar(depth).add(camera.position);
+      const s = _info360Rand(0.55, 3.4) * depth / 25 * (cfg.size / 100);
+      const mode = (cfg.pattern === 'mix') ? Math.floor(_info360Rand(0, 6)) : (+cfg.pattern);
+      const count = forcedMat ? 1 : (mode === 4 ? 4 : 1);
+      for (let j = 0; j < count; j++) {
+        let mat;
+        if (forcedMat) {
+          mat = forcedMat.clone();
+        } else if (_info360.liveMap.size > 0 && Math.random() < (cfg.ratio / 100)) {
+          const keys = Array.from(_info360.liveMap.keys());
+          const rndKey = keys[Math.floor(Math.random() * keys.length)];
+          mat = _info360.liveMap.get(rndKey).mat.clone();
+        } else {
+          mat = _info360Pick(_info360.mats).clone();
+        }
+        const mesh = new THREE.Mesh(_info360.geo, mat);
+        const end = target.clone().add(new THREE.Vector3(j * s * 0.18, -j * s * 0.13, j * 0.08));
+        mesh.position.copy(end);
+        mesh.lookAt(camera.position);
+        const offset = new THREE.Vector3(_info360Rand(-4, 4), _info360Rand(-3, 3), _info360Rand(-2, 2));
+        mesh.visible = false;
+        _info360.scene.add(mesh);
+        _info360.objects.push({ mesh, end, offset, s, mode, born: now + j * 0.11, duration: _info360Rand(0.35, 1.1) });
+      }
+    }
+    function _info360Remove(o) {
+      try { _info360.scene.remove(o.mesh); o.mesh.material.dispose(); } catch (_) {}
+    }
+    function _info360Trim() {
+      while (_info360.objects.length > _info360.config.limit) { _info360Remove(_info360.objects.shift()); }
+    }
+    function _info360ClearAll() {
+      for (const o of _info360.objects) _info360Remove(o);
+      _info360.objects = [];
+      _info360.credit = 0; _info360.trail = 0;
+    }
+    function _info360Tick(dt) {
+      if (!_info360.enabled) return;
+      const now = performance.now() / 1000;
+      const cfg = _info360.config;
+      // カメラの yaw/pitch から trail (直前の回転量) を算出
+      const euler = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+      const motion = Math.hypot(euler.y - _info360.lastYaw, euler.x - _info360.lastPitch);
+      _info360.lastYaw = euler.y; _info360.lastPitch = euler.x;
+      if (motion > 0.0001) _info360.trail = 0.23;
+      else _info360.trail = Math.max(0, _info360.trail - dt);
+      // Spawn (trail > 0 または idle モード)
+      if (_info360.trail > 0 || cfg.idle) {
+        _info360.credit += dt * cfg.rate;
+        while (_info360.credit >= 1) { _info360Spawn(now); _info360.credit--; }
+      }
+      _info360Trim();
+      // 寿命到来で削除
+      const life = Math.max(1, Math.min(60, cfg.life));
+      const fade = Math.min(life, Math.max(0.1, cfg.fade));
+      for (let i = _info360.objects.length - 1; i >= 0; i--) {
+        const o = _info360.objects[i];
+        if (now - o.born >= life) { _info360Remove(o); _info360.objects.splice(i, 1); }
+      }
+      // 各オブジェクトのアニメ + fade 更新
+      for (const o of _info360.objects) {
+        o.mesh.material.opacity = THREE.MathUtils.clamp((life - (now - o.born)) / fade, 0, 1);
+        let p = (now - o.born) / o.duration * (cfg.speed / 100);
+        o.mesh.visible = p >= 0;
+        if (p < 0) continue;
+        p = Math.min(1, p);
+        const easeOut = 1 - Math.pow(1 - p, 3);
+        let sx = 1, sy = 1;
+        o.mesh.position.copy(o.end);
+        if (o.mode === 1) sx = sy = 0.04 + 0.96 * easeOut;
+        if (o.mode === 2) o.mesh.position.addScaledVector(o.offset, 1 - easeOut);
+        if (o.mode === 3) { sx = 0.02 + 0.98 * easeOut; sy = 0.25 + 0.75 * Math.min(1, p * 2); }
+        if (o.mode === 4) sx = sy = 0.2 + 0.8 * easeOut;
+        if (o.mode === 5) sx = sy = p < 0.3 ? 0.18 : p < 0.6 ? 0.55 : 1;
+        const img = o.mesh.material.map && o.mesh.material.map.image;
+        const aspect = img ? (img.height / img.width) : 1;
+        o.mesh.scale.set(o.s * sx, o.s * aspect * sy, 1);
+      }
+    }
+    function _info360SetEngaged(on) {
+      _info360.enabled = !!on;
+      if (_info360.enabled) {
+        _info360Init();
+        _info360.scene.visible = true;
+        if (typeof log === 'function') log('[info360] engaged ON (objects=' + _info360.objects.length + ')', 'ok');
+      } else {
+        if (_info360.scene) _info360.scene.visible = false;
+        _info360ClearAll();
+        if (typeof log === 'function') log('[info360] engaged OFF, cleared', 'ok');
+      }
+    }
+    function _info360OnConfig(cfg) {
+      if (!cfg || typeof cfg !== 'object') return;
+      for (const k of ['rate','size','speed','limit','life','fade','ratio']) {
+        if (typeof cfg[k] === 'number') _info360.config[k] = cfg[k];
+      }
+      if (typeof cfg.pattern === 'string') _info360.config.pattern = cfg.pattern;
+      if (typeof cfg.idle === 'boolean') _info360.config.idle = cfg.idle;
+    }
+    function _info360OnPost(payload) {
+      // payload = {platform, id, text, media, name, handle, likes, replies, reposts}
+      if (!payload || typeof payload !== 'object') return;
+      if (!_info360.enabled) return;
+      const platform = String(payload.platform || '').toUpperCase().slice(0, 3);
+      const id = String(payload.id || payload.postId || (Date.now() + '-' + Math.random())).slice(0, 128);
+      const key = platform + ':' + id;
+      if (_info360.liveMap.has(key)) return;   // dedup
+      const normalized = {
+        platform: ['X','YT','IG'].includes(platform) ? platform : 'X',
+        text: String(payload.text || '').slice(0, 10000),
+        media: String(payload.media || 'none'),
+        name: String(payload.name || payload.author || 'Observer').slice(0, 60),
+        handle: String(payload.handle || '').slice(0, 60),
+        likes: String(payload.likes || 0).slice(0, 12),
+        replies: String(payload.replies || 0).slice(0, 12),
+        reposts: String(payload.reposts || 0).slice(0, 12),
+      };
+      const mat = new THREE.MeshBasicMaterial({
+        map: _info360LiveTexture(normalized),
+        side: THREE.DoubleSide, transparent: true, depthWrite: false
+      });
+      _info360.liveMap.set(key, { mat });
+      _info360.liveOrder.push(key);
+      // 30 件超で古いから削除
+      while (_info360.liveOrder.length > 30) {
+        const oldKey = _info360.liveOrder.shift();
+        const old = _info360.liveMap.get(oldKey);
+        if (old && old.mat) { try { old.mat.map.dispose(); old.mat.dispose(); } catch (_) {} }
+        _info360.liveMap.delete(oldKey);
+      }
+      // 即時 spawn (強制的に新規マテリアルで表示)
+      _info360Spawn(performance.now() / 1000, mat);
+      if (typeof log === 'function') log('[info360] live post ' + key + ' (cache=' + _info360.liveMap.size + ')', 'ok');
+    }
+    window.__setEffect15 = _info360SetEngaged;
+    window.__info360OnConfig = _info360OnConfig;
+    window.__info360OnPost = _info360OnPost;
+    window.__info360Tick = _info360Tick;
+
     // ===== 原点中心 ポイントライト =====
     //   位置 (0, 2, 0) から全方向に放射、距離減衰で半径 10m 程度の光斑に
     const POINT_POS = new THREE.Vector3(0, 2, 0);
@@ -8663,6 +8934,9 @@
             if (typeof window.__fireRadialPulse === 'function') {
               window.__fireRadialPulse(0xec4899);
             }
+          } else if (act === 'info360-post' && typeof window.__info360OnPost === 'function') {
+            // 効果15 ライブ投稿 — payload から新しい投稿テクスチャを生成して即スポーン
+            window.__info360OnPost(data.payload);
           } else if (act === 'video-select' || act === 'recommendation-select') {
             // 動画選択系は cube-spawn が同時に来るので radial は skip (色の二重発火回避)
           } else {
@@ -8683,6 +8957,11 @@
 
       // 検証用トグル (effect1..3) の全クライアント同期
       //   ・window.__effect[n] を上書き
+      // 効果15 情報空間360 設定共有: 接続直後 + 変更時に受信
+      socket.on('info360Config', (data) => {
+        if (typeof window.__info360OnConfig === 'function') window.__info360OnConfig(data);
+      });
+
       // 窓枠グリッド自動生成 seed 受信 (入室時 1 回、全ロール共通)
       //   サーバーの frameSeed を元に Perlin + 連結化で _openMask を生成し frame を再構築
       socket.on('frameSeed', (data) => {
@@ -8720,9 +8999,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -8851,6 +9130,13 @@
             window.__setEffect14(on);
           }
           log('昼光照明 ' + (on ? 'ON' : 'OFF') + ' (effect14)', 'ok');
+        }
+        if (n === 15) {
+          // 効果15: 情報空間360 — 自分視点正面にスプライトをスポーンするライブソーシャル空間
+          if (typeof window.__setEffect15 === 'function') {
+            window.__setEffect15(on);
+          }
+          log('情報空間360 ' + (on ? 'ON' : 'OFF') + ' (effect15)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -9008,6 +9294,8 @@
     if (typeof window.__radialWaveTick === 'function') updaters.push(window.__radialWaveTick);
     // 固定立方体のアニメーション tick (高さ 1m↔6m、sin ease、全周期 4s)
     if (typeof window.__fixedCubeTick === 'function') updaters.push(window.__fixedCubeTick);
+    // 効果15 Information Space 360 tick (ON 時のみ処理、OFF では即 return)
+    if (typeof window.__info360Tick === 'function') updaters.push(window.__info360Tick);
     // BandWave 時刻進行 (dt を渡して uTime を更新、updaters の各関数は (dt) を受け取る呼出に対応済)
     if (typeof window.__cubeWaveUpdate === 'function') updaters.push(window.__cubeWaveUpdate);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
@@ -10957,8 +11245,8 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false };
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {

@@ -275,30 +275,31 @@
       if (subBtn) {
         const isNewSubscribe = subBtn.classList.contains('red');
         if (isNewSubscribe) {
-          _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, null, 0xf97316);   // orange
+          _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, null, 0xf97316);
+          const chId = (subBtn.getAttribute('data-subscribe') || '').slice(0, 48);
+          emitSiteAction({ action: 'channel-subscribe', target: chId });
+          // 効果15 情報空間360 ライブ投稿
           emitSiteAction({
-            action: 'channel-subscribe',
-            target: (subBtn.getAttribute('data-subscribe') || '').slice(0, 48),
+            action: 'info360-post',
+            payload: { platform: 'YouTube', text: 'チャンネル登録しました', media: 'none', name: 'YouTube User', handle: '@youtube', postId: 'sub-' + chId + '-' + Date.now(), likes: 0, replies: 0, reposts: 0 }
           });
-          log('channel-subscribe (NEW) → wave orange');
+          log('channel-subscribe (NEW) → wave + info360 post');
         }
-        // 既存の video-card 等への伝搬は不要 (ボタンのみ、return しないが先行処理で十分)
         return;
       }
 
-      // ===== いいねボタン (pink radial wave、新規 ON のみ) =====
-      //   YouTube UI v4: いいね済=「action-pill on」、未いいね=「action-pill」のみ
-      //   classList.contains('on') の反転で新規いいねクリックを判定
       const likeBtn = e.target.closest && e.target.closest('[data-like]');
       if (likeBtn) {
         const isNewLike = !likeBtn.classList.contains('on');
         if (isNewLike) {
-          _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, null, 0xec4899);   // pink
+          _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, null, 0xec4899);
+          const vId = (likeBtn.getAttribute('data-like') || '').slice(0, 48);
+          emitSiteAction({ action: 'channel-like', target: vId });
           emitSiteAction({
-            action: 'channel-like',
-            target: (likeBtn.getAttribute('data-like') || '').slice(0, 48),
+            action: 'info360-post',
+            payload: { platform: 'YouTube', text: 'いいねしました', media: 'none', name: 'YouTube User', handle: '@youtube', postId: 'like-' + vId + '-' + Date.now(), likes: 1, replies: 0, reposts: 0 }
           });
-          log('channel-like (NEW) → wave pink');
+          log('channel-like (NEW) → wave + info360 post');
         }
         return;
       }
@@ -331,7 +332,12 @@
           target: vid.slice(0, 48),
           title: title.slice(0, 80),
         });
-        log('video-select ' + vid + ' "' + title.slice(0, 20) + '" pulse @(' + e.clientX + ',' + e.clientY + ')');
+        // 効果15 情報空間360 ライブ投稿
+        emitSiteAction({
+          action: 'info360-post',
+          payload: { platform: 'YouTube', text: title.slice(0, 200), media: 'video', name: 'YouTube', handle: '@youtube', postId: 'watch-' + vid, likes: 0, replies: 0, reposts: 0 }
+        });
+        log('video-select ' + vid + ' "' + title.slice(0, 20) + '" + info360');
         return;
       }
       // Shorts カード — v3 で新規追加、video-select 系として扱う

@@ -52,6 +52,7 @@
     { n: 12, label: '効果12 (窓枠スケルトン)' },
     { n: 13, label: '効果13 (default 室内)' },
     { n: 14, label: '効果14 (昼光照明)' },
+    { n: 15, label: '効果15 (情報空間360)' },
   ];
   const effectStates = {};   // id → { entryTag, display:{width,height}, customTags:[], snapFace, pos:{x,y,z} }
   let activeFaceLabel = 'A';
@@ -422,9 +423,33 @@
         hoverClientId = null;
         renderFaceTabs();
         render();
+        _applyInfo360Visibility();
       });
       tabs.appendChild(btn);
     }
+    // 情報空間360 タブ (6 面タブとは別、INFO360 モードに切替)
+    const i360Btn = document.createElement('button');
+    i360Btn.className = 'face-tab' + (activeFaceLabel === 'INFO360' ? ' active' : '');
+    i360Btn.textContent = 'INFO360';
+    i360Btn.title = '情報空間360 設定';
+    i360Btn.style.minWidth = '70px';
+    i360Btn.addEventListener('click', () => {
+      activeFaceLabel = 'INFO360';
+      renderFaceTabs();
+      _applyInfo360Visibility();
+    });
+    tabs.appendChild(i360Btn);
+  }
+  // INFO360 タブ時は SVG/sidebar を隠し info360-panel を表示
+  function _applyInfo360Visibility() {
+    const svgWrap = document.getElementById('canvas-wrap');
+    const sidebar = document.getElementById('sidebar');
+    const i360Panel = document.getElementById('info360-panel');
+    const isInfo360 = (activeFaceLabel === 'INFO360');
+    if (svgWrap) svgWrap.style.display = isInfo360 ? 'none' : '';
+    if (sidebar) sidebar.style.display = isInfo360 ? 'none' : '';
+    if (i360Panel) i360Panel.style.display = isInfo360 ? 'flex' : 'none';
+    if (i360Panel) i360Panel.style.flexDirection = isInfo360 ? 'column' : '';
   }
 
   // ===== ドラッグ移動 =====
@@ -625,11 +650,26 @@
     const cfg = window.APP_CONFIG || {};
     const base = cfg.socketUrl || undefined;
     socket = base ? io(base) : io();
+    window.__i360Socket = socket;   // 情報空間360 タブからも利用
 
     socket.on('connect', () => {
       setStatus('接続済 (' + socket.id.slice(0, 6) + ')', '#4ade80');
       // snap パネルとして識別 (effectState 送信権限を取得)
       socket.emit('identify', { role: 'snap-panel' });
+    });
+    // 他クライアント/master が送った info360Config を受信 → UI の current 表示を同期
+    socket.on('info360Config', (data) => {
+      if (!data || typeof data !== 'object') return;
+      const upd = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; const valEl = document.getElementById(id + '-val'); if (valEl) valEl.textContent = v; };
+      if (typeof data.rate === 'number')    upd('i360-rate',  data.rate);
+      if (typeof data.size === 'number')    upd('i360-size',  data.size);
+      if (typeof data.speed === 'number')   upd('i360-speed', data.speed);
+      if (typeof data.limit === 'number')   upd('i360-limit', data.limit);
+      if (typeof data.life === 'number')    upd('i360-life',  data.life);
+      if (typeof data.fade === 'number')    upd('i360-fade',  data.fade);
+      if (typeof data.ratio === 'number')   upd('i360-ratio', data.ratio);
+      if (typeof data.pattern === 'string') { const p = document.getElementById('i360-pattern'); if (p) p.value = data.pattern; }
+      if (typeof data.idle === 'boolean')   { const i = document.getElementById('i360-idle'); if (i) i.checked = data.idle; }
     });
     socket.on('disconnect', () => {
       setStatus('切断', '#f87171');
@@ -749,6 +789,96 @@
     }
   }
 
+  // ===== 情報空間360 (INFO360 タブ) バインド =====
+  function _initInfo360Panel() {
+    const cfg = { rate: 14, size: 100, speed: 100, limit: 500, life: 5, fade: 1, pattern: 'mix', idle: true, ratio: 30 };
+    const sendCfg = () => {
+      if (window.__i360Socket && window.__i360Socket.connected) {
+        window.__i360Socket.emit('info360Config', cfg);
+      }
+    };
+    const bind = (id, key, isNum) => {
+      const el = document.getElementById(id);
+      const valEl = document.getElementById(id + '-val');
+      if (!el) return;
+      el.addEventListener('input', () => {
+        const v = isNum ? Number(el.value) : el.value;
+        cfg[key] = v;
+        if (valEl) valEl.textContent = el.value;
+        sendCfg();
+      });
+    };
+    bind('i360-rate',  'rate',  true);
+    bind('i360-size',  'size',  true);
+    bind('i360-speed', 'speed', true);
+    bind('i360-limit', 'limit', true);
+    bind('i360-life',  'life',  true);
+    bind('i360-fade',  'fade',  true);
+    bind('i360-ratio', 'ratio', true);
+    const patternEl = document.getElementById('i360-pattern');
+    if (patternEl) patternEl.addEventListener('change', () => { cfg.pattern = patternEl.value; sendCfg(); });
+    const idleEl = document.getElementById('i360-idle');
+    if (idleEl) idleEl.addEventListener('change', () => { cfg.idle = idleEl.checked; sendCfg(); });
+
+    // JSON / LIVE INPUT
+    const samples = [
+      { platform: 'X', event: 'post_created', username: 'Spatial Observer', handle: '@observer', text: '仮想空間の新しい風景。', mediaType: 'image' },
+      { platform: 'YouTube', event: 'comment_created', username: '@viewer', text: '色彩と空間の表現が好きです。', mediaType: 'none' },
+      { platform: 'Instagram', event: 'post_created', username: 'color_archive', text: '今日の風景。', mediaType: 'video' },
+    ];
+    let sampleIdx = 0;
+    const sampleFn = () => {
+      const j = document.getElementById('i360-json');
+      if (j) j.value = JSON.stringify(samples[sampleIdx++ % samples.length], null, 2);
+    };
+    sampleFn();
+    const sampleBtn = document.getElementById('i360-sample');
+    if (sampleBtn) sampleBtn.addEventListener('click', sampleFn);
+    const statusEl = document.getElementById('i360-liveStatus');
+    const setLiveStatus = (msg) => { if (statusEl) statusEl.textContent = msg; };
+    const receiveBtn = document.getElementById('i360-receive');
+    if (receiveBtn) receiveBtn.addEventListener('click', () => {
+      try {
+        const raw = document.getElementById('i360-json').value;
+        const payload = JSON.parse(raw);
+        // サーバー経由で全クライアントに配信
+        if (window.__i360Socket && window.__i360Socket.connected) {
+          window.__i360Socket.emit('siteAction', { action: 'info360-post', site: 'info360', payload: payload, t: Date.now() });
+          setLiveStatus('siteAction info360-post sent');
+        } else {
+          setLiveStatus('socket not connected');
+        }
+      } catch (err) { setLiveStatus('JSON parse err: ' + err.message); }
+    });
+    // WebSocket UI
+    let ws = null;
+    const connectBtn = document.getElementById('i360-connect');
+    if (connectBtn) connectBtn.addEventListener('click', () => {
+      try {
+        const url = new URL(document.getElementById('i360-wsurl').value);
+        if (!['ws:', 'wss:'].includes(url.protocol)) throw Error('ws:// or wss:// required');
+        if (ws) ws.close();
+        const socket = new WebSocket(url);
+        ws = socket;
+        socket.onopen = () => { if (ws === socket) setLiveStatus('WebSocket connected'); };
+        socket.onmessage = (e) => {
+          if (ws !== socket) return;
+          try {
+            const payload = JSON.parse(typeof e.data === 'string' ? e.data : '');
+            if (window.__i360Socket && window.__i360Socket.connected) {
+              window.__i360Socket.emit('siteAction', { action: 'info360-post', site: 'info360', payload: payload, t: Date.now() });
+            }
+            setLiveStatus('Received via WS → broadcast');
+          } catch (err) { setLiveStatus('WS msg err: ' + err.message); }
+        };
+        socket.onerror = () => { if (ws === socket) setLiveStatus('WebSocket error'); };
+        socket.onclose = () => { if (ws === socket) setLiveStatus('WebSocket disconnected'); };
+      } catch (err) { setLiveStatus(err.message); }
+    });
+    const disconnectBtn = document.getElementById('i360-disconnect');
+    if (disconnectBtn) disconnectBtn.addEventListener('click', () => { if (ws) ws.close(); });
+  }
+
   // ===== 初期化 =====
   function init() {
     renderFaceTabs();
@@ -757,6 +887,7 @@
     render();
     renderEffectToggles();
     initSocket();
+    _initInfo360Panel();
   }
 
   window.__panelInit = init;

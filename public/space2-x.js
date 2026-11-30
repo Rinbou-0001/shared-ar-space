@@ -131,9 +131,14 @@
       }, { capture: true, passive: true });
       doc.body.addEventListener('click', (e) => {
         if (typeof e.clientX === 'number') { RW2D.lastTap.x = e.clientX; RW2D.lastTap.y = e.clientY; }
-        // 最小構成: タップ毎にローカル wave + 汎用 siteAction 送信 (X 独自 action は将来追加)
+        // 最小構成: タップ毎にローカル wave + 汎用 siteAction 送信 + 効果15 ライブ投稿
         _rw2dFirePulse(e.clientX, e.clientY, _rw2dRandomColor());
         emitSiteAction({ action: 'generic', target: 'tap' });
+        // 効果15 情報空間360: X タップ毎にライブ投稿 (minimum)
+        emitSiteAction({
+          action: 'info360-post',
+          payload: { platform: 'X', text: 'X 画面をタップしました', media: 'none', name: 'X Observer', handle: '@x', postId: 'tap-' + Date.now(), likes: 0, replies: 0, reposts: 0 }
+        });
       }, true);
       log('iframe attached (doc=' + (doc.URL || 'unknown').slice(0, 40) + ')');
     } catch (err) {

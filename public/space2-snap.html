@@ -170,6 +170,65 @@
     <h2 style="margin-top:12px;">検証トグル</h2>
     <div id="effect-list"></div>
   </div>
+  <!-- 情報空間360 タブ内容 (INFO360 face-tab がアクティブ時のみ表示) -->
+  <div id="info360-panel" style="display:none; flex:1; padding:20px; overflow:auto; background:var(--panel); color:var(--fg);">
+    <h2 style="margin:0 0 12px 0; font-size:14px; color:var(--accent);">INFORMATION SPACE / 360 — 設定</h2>
+    <details open style="margin-bottom:14px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">設定</summary>
+      <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
+        <label>生成頻度</label>
+        <input id="i360-rate" type="range" min="1" max="35" value="14" style="width:100%;">
+        <span id="i360-rate-val" style="font-family:monospace; color:var(--muted);">14</span>
+        <label>生成サイズ (%)</label>
+        <input id="i360-size" type="range" min="20" max="200" value="100" style="width:100%;">
+        <span id="i360-size-val" style="font-family:monospace; color:var(--muted);">100</span>
+        <label>登場速度 (%)</label>
+        <input id="i360-speed" type="range" min="25" max="250" value="100" style="width:100%;">
+        <span id="i360-speed-val" style="font-family:monospace; color:var(--muted);">100</span>
+        <label>最大枚数</label>
+        <input id="i360-limit" type="range" min="100" max="2400" step="100" value="500" style="width:100%;">
+        <span id="i360-limit-val" style="font-family:monospace; color:var(--muted);">500</span>
+        <label>表示寿命 (秒)</label>
+        <input id="i360-life" type="range" min="1" max="60" step="0.5" value="5" style="width:100%;">
+        <span id="i360-life-val" style="font-family:monospace; color:var(--muted);">5</span>
+        <label>フェード (秒)</label>
+        <input id="i360-fade" type="range" min="0.1" max="10" step="0.1" value="1" style="width:100%;">
+        <span id="i360-fade-val" style="font-family:monospace; color:var(--muted);">1</span>
+        <label>登場パターン</label>
+        <select id="i360-pattern" style="grid-column: 2 / span 2; background:#0f172a; color:var(--fg); border:1px solid var(--border); border-radius:3px; padding:4px;">
+          <option value="mix">混合</option>
+          <option value="0">瞬間表示</option>
+          <option value="1">拡大</option>
+          <option value="2">スライド</option>
+          <option value="3">横方向展開</option>
+          <option value="4">連続複製</option>
+          <option value="5">段階的拡大</option>
+        </select>
+        <label>静止中も生成</label>
+        <input id="i360-idle" type="checkbox" checked style="justify-self:start;">
+        <span></span>
+        <label>新規投稿の割合 (%)</label>
+        <input id="i360-ratio" type="range" min="0" max="100" value="30" style="width:100%;">
+        <span id="i360-ratio-val" style="font-family:monospace; color:var(--muted);">30</span>
+      </div>
+    </details>
+    <details style="border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">JSON / LIVE INPUT</summary>
+      <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+        <textarea id="i360-json" rows="7" style="width:100%; font:12px monospace; background:#0f172a; color:var(--fg); border:1px solid var(--border); border-radius:3px; padding:6px;"></textarea>
+        <div style="display:flex; gap:8px;">
+          <button id="i360-receive" style="padding:5px 10px; background:var(--accent); color:#0f172a; border:none; border-radius:3px; font-weight:600; cursor:pointer;">JSON受信テスト</button>
+          <button id="i360-sample" style="padding:5px 10px; background:var(--border); color:var(--fg); border:none; border-radius:3px; cursor:pointer;">サンプル切替</button>
+        </div>
+        <input id="i360-wsurl" placeholder="wss://server.example/ws" style="width:100%; padding:5px; background:#0f172a; color:var(--fg); border:1px solid var(--border); border-radius:3px;">
+        <div style="display:flex; gap:8px;">
+          <button id="i360-connect" style="padding:5px 10px; background:var(--accent); color:#0f172a; border:none; border-radius:3px; font-weight:600; cursor:pointer;">WebSocket接続</button>
+          <button id="i360-disconnect" style="padding:5px 10px; background:var(--border); color:var(--fg); border:none; border-radius:3px; cursor:pointer;">切断</button>
+        </div>
+        <div id="i360-liveStatus" style="font-family:monospace; font-size:11px; color:var(--muted); min-height:14px;"></div>
+      </div>
+    </details>
+  </div>
 </div>
 
 <div id="jump-menu">

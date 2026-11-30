@@ -113,7 +113,7 @@ let moveConfig = { sensitivity: 10 };
 // 効果2 (camera のスプレー缶 UI モード) はデフォルト ON 恒常化
 // 初期状態 (案 X): Shibuya skydome + content は常時表示 (baseline)、効果6 (Shibuya タイル) は OFF
 //   効果5 (Google) / 効果13 (default 室内) は明示的 ON 時のみ表示
-let effectState = { 1: true, 2: true, 3: false, 4: true, 5: false, 6: false, 7: false, 13: false, 14: false };
+let effectState = { 1: true, 2: true, 3: false, 4: true, 5: false, 6: false, 7: false, 13: false, 14: false, 15: false };
 // 窓枠グリッド自動生成用 seed: 接続時ごとに新規生成 (案 S-2、クライアント別固有窓)
 
 // space3 スプレー履歴 (dome 上の全打点)。新規接続時に sprayBatch で送信して同期。
@@ -151,6 +151,12 @@ function orbitSpeedsBroadcastObj() {
     human: orbitState.human.factor, humanPhase: orbitState.human.phase, humanT0: orbitState.human.t0,
   };
 }
+
+// 効果15 情報空間360 設定 (全クライアント共有、master/snap-panel から変更)
+const info360Config = {
+  rate: 14, size: 100, speed: 100, limit: 500, life: 5, fade: 1,
+  pattern: 'mix', idle: true, ratio: 30
+};
 
 io.on('connection', (socket) => {
   const color = randomColor();
@@ -200,12 +206,14 @@ io.on('connection', (socket) => {
   // 接続直後に現在の移動感度 (space2 のみ利用)
   socket.emit('moveConfig', moveConfig);
   // 接続直後に space3 検証トグルの現在値を配信 (新規 camera クライアントの初期モード決定用)
-  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]) {
     socket.emit('effectState', { effect: n, on: !!effectState[n] });
   }
   // 窓枠グリッド seed を配信 (接続時にクライアント別の新規 seed を生成)
   const clientFrameSeed = Math.floor(Math.random() * 0xFFFFFFFF);
   socket.emit('frameSeed', { seed: clientFrameSeed });
+  // 効果15 情報空間360 設定値を接続直後に配信
+  socket.emit('info360Config', info360Config);
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
   if (sprayHistory.length > 0) {
     const CHUNK = 1000;
@@ -580,7 +588,7 @@ io.on('connection', (socket) => {
     }
     if (!data || typeof data !== 'object') return;
     const n = data.effect;
-    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14) return;
+    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15) return;
     effectState[n] = !!data.on;
     console.log('[effectState] accepted: 効果' + n + ' →', effectState[n], '(from role=' + sender.role + ')');
     io.emit('effectState', { effect: n, on: effectState[n] });
@@ -611,7 +619,9 @@ io.on('connection', (socket) => {
     // チャンネル登録・いいね連動 radial wave
     'channel-subscribe', 'channel-like',
     // /space2/x 専用アクション (将来拡張用、現状は minimum 実装)
-    'post-select', 'post-like', 'repost', 'follow', 'media-view', 'trend-select', 'profile-view'
+    'post-select', 'post-like', 'repost', 'follow', 'media-view', 'trend-select', 'profile-view',
+    // 効果15 情報空間360 ライブ投稿 (post 内容は data.payload に JSON)
+    'info360-post'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -633,7 +643,34 @@ io.on('connection', (socket) => {
     if (typeof data.posX === 'number' && isFinite(data.posX)) relayed.posX = data.posX;
     if (typeof data.posZ === 'number' && isFinite(data.posZ)) relayed.posZ = data.posZ;
     if (typeof data.speed === 'number' && isFinite(data.speed)) relayed.speed = Math.max(0, Math.min(5, data.speed));
+    // info360-post 用 payload (ライブ投稿の JSON オブジェクト、長さ制限付き)
+    if (data.payload && typeof data.payload === 'object') {
+      try {
+        const str = JSON.stringify(data.payload);
+        if (str.length <= 4000) relayed.payload = data.payload;
+      } catch (_) {}
+    }
     socket.broadcast.emit('siteAction', relayed);
+  });
+
+  // ===== 効果15 情報空間360 設定共有 =====
+  //   master / snap-panel から info360Config が送られたらサーバー状態として保持し、全クライアント broadcast
+  //   新規接続時にも現在の設定を配信 (info360Config は module スコープ)
+  socket.on('info360Config', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const sender = users.get(socket.id);
+    if (!sender) return;
+    if (sender.role !== 'master' && sender.role !== 'snap-panel') return;
+    if (typeof data.rate === 'number')    info360Config.rate    = Math.max(1, Math.min(35, data.rate));
+    if (typeof data.size === 'number')    info360Config.size    = Math.max(20, Math.min(200, data.size));
+    if (typeof data.speed === 'number')   info360Config.speed   = Math.max(25, Math.min(250, data.speed));
+    if (typeof data.limit === 'number')   info360Config.limit   = Math.max(100, Math.min(2400, data.limit));
+    if (typeof data.life === 'number')    info360Config.life    = Math.max(1, Math.min(60, data.life));
+    if (typeof data.fade === 'number')    info360Config.fade    = Math.max(0.1, Math.min(10, data.fade));
+    if (typeof data.pattern === 'string') info360Config.pattern = data.pattern;
+    if (typeof data.idle === 'boolean')   info360Config.idle    = data.idle;
+    if (typeof data.ratio === 'number')   info360Config.ratio   = Math.max(0, Math.min(100, data.ratio));
+    io.emit('info360Config', info360Config);
   });
 
   // snap パネルからの identify — role を 'snap-panel' に設定して effectState 送信権限を付与
