@@ -1238,6 +1238,43 @@
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
     dirLight.position.set(100, 20, 0);
 
+    // ===== 効果14 (昼光照明) 用: HemisphereLight を追加、初期 OFF (intensity=0) =====
+    //   ・ON 時: sceneAmbient 強度 0 / hemiLight intensity 0.6 / dirLight 色 #fff5e6, 強度 2.5, 位置 (100,200,100)
+    //   ・OFF 時: sceneAmbient 元強度復元 / hemiLight intensity 0 / dirLight 元の色/強度/位置復元
+    const hemiLight = new THREE.HemisphereLight(0xb1d8ff, 0x888877, 0.0);
+    hemiLight.name = 'hemi-daylight';
+    scene.add(hemiLight);
+    // 効果14 OFF 時に復元するデフォルト値のスナップショット (生成時に捕捉)
+    const _effect14DefaultLight = {
+      ambientIntensity: sceneAmbient.intensity,
+      dirColor: dirLight.color.clone(),
+      dirIntensity: dirLight.intensity,
+      dirPos: dirLight.position.clone(),
+    };
+    window.__setEffect14 = function(on) {
+      try {
+        if (on) {
+          // Hemisphere + 昼光 directional に切替
+          sceneAmbient.intensity = 0.0;
+          hemiLight.intensity = 0.6;
+          dirLight.color.setHex(0xfff5e6);
+          dirLight.intensity = 2.5;
+          dirLight.position.set(100, 200, 100);
+          if (typeof log === 'function') log('[effect14] daylight ON (hemi + warm sun)', 'ok');
+        } else {
+          // 元の照明に復元
+          sceneAmbient.intensity = _effect14DefaultLight.ambientIntensity;
+          hemiLight.intensity = 0.0;
+          dirLight.color.copy(_effect14DefaultLight.dirColor);
+          dirLight.intensity = _effect14DefaultLight.dirIntensity;
+          dirLight.position.copy(_effect14DefaultLight.dirPos);
+          if (typeof log === 'function') log('[effect14] daylight OFF (defaults restored)', 'ok');
+        }
+      } catch (err) {
+        if (typeof log === 'function') log('[effect14] err: ' + err.message, 'err');
+      }
+    };
+
     // ===== 原点中心 ポイントライト =====
     //   位置 (0, 2, 0) から全方向に放射、距離減衰で半径 10m 程度の光斑に
     const POINT_POS = new THREE.Vector3(0, 2, 0);
@@ -8286,9 +8323,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -8408,6 +8445,15 @@
             window.__setEffect13(on);
           }
           log('default 室内 ' + (on ? 'ON' : 'OFF') + ' (effect13)', 'ok');
+        }
+        if (n === 14) {
+          // 効果14: 昼光照明 (試験) — HemisphereLight + 暖色 DirectionalLight (sun)
+          //   ・ON  : AmbientLight 0 / Hemi 0.6 (空#b1d8ff / 地面#888877) / Dir #fff5e6 2.5 位置(100,200,100)
+          //   ・OFF : 元の AmbientLight 0.87 / Dir #ffffff 1.0 位置(100,20,0) に復元
+          if (typeof window.__setEffect14 === 'function') {
+            window.__setEffect14(on);
+          }
+          log('昼光照明 ' + (on ? 'ON' : 'OFF') + ' (effect14)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -10510,8 +10556,8 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false };
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {
