@@ -308,12 +308,15 @@
       if (rec) {
         const vid = rec.getAttribute('data-watch') || '';
         const title = (rec.querySelector('h4') || {}).textContent || '';
+        // ★ クリック位置で即時 pulse 発火 (hashchange タイミング問題を回避)
+        _rw2dFirePulse(e.clientX, e.clientY, vid);
+        window.__clickPulseFiredForVid = vid;
         emitSiteAction({
           action: 'recommendation-select',
           target: vid.slice(0, 48),
           title: title.slice(0, 80),
         });
-        log('rec-select ' + vid + ' "' + title.slice(0, 20) + '"');
+        log('rec-select ' + vid + ' "' + title.slice(0, 20) + '" pulse @(' + e.clientX + ',' + e.clientY + ')');
         return;
       }
       // 動画カード (home / grid / search-result / history-row / library)
@@ -321,12 +324,14 @@
       if (card) {
         const vid = card.getAttribute('data-watch') || '';
         const title = (card.querySelector('.video-title') || {}).textContent || '';
+        _rw2dFirePulse(e.clientX, e.clientY, vid);
+        window.__clickPulseFiredForVid = vid;
         emitSiteAction({
           action: 'video-select',
           target: vid.slice(0, 48),
           title: title.slice(0, 80),
         });
-        log('video-select ' + vid + ' "' + title.slice(0, 20) + '"');
+        log('video-select ' + vid + ' "' + title.slice(0, 20) + '" pulse @(' + e.clientX + ',' + e.clientY + ')');
         return;
       }
       // Shorts カード — v3 で新規追加、video-select 系として扱う
@@ -335,12 +340,14 @@
         const href = shortCard.getAttribute('href') || '';
         const vid = href.replace('#shorts/', '').slice(0, 48);
         const title = (shortCard.querySelector('strong') || {}).textContent || '';
+        _rw2dFirePulse(e.clientX, e.clientY, vid);
+        window.__clickPulseFiredForVid = vid;
         emitSiteAction({
           action: 'video-select',
           target: vid,
           title: title.slice(0, 80),
         });
-        log('shorts-select ' + vid + ' "' + title.slice(0, 20) + '"');
+        log('shorts-select ' + vid + ' "' + title.slice(0, 20) + '" pulse @(' + e.clientX + ',' + e.clientY + ')');
         return;
       }
       // ロゴ (topbar の .brand)
@@ -402,6 +409,8 @@
       //   ・前動画は hash 離脱で cube-despawn 発火
       let _lastVideoId = null;
       let _lastSpeedKey = null;   // "<playing>:<speed>" でコンボ比較
+      // click 時点で pulse 済みの videoId (hashchange で重複発火防止、クロージャ内外から参照)
+      if (typeof window.__clickPulseFiredForVid === 'undefined') window.__clickPulseFiredForVid = null;
       // 三角形スポーン: 原点 apex、yaw=-130° 方向に広がる二等辺三角形
       //   仕様: 等辺 (頂点→底辺端) = 40m、頂角 = 120°
       //   → 底辺 ≈ 69.28m (長辺)、奥行き = 20m
@@ -470,9 +479,16 @@
                 posZ: +pos.posZ.toFixed(2),
                 speed: 1.0,
               });
-              // ローカル画面上の radial wave 発火 (tap 位置 + videoId ハッシュ色)
-              try { _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, vid); } catch(_) {}
-              log(kind + '-nav ' + vid + ' spawn @(' + pos.posX.toFixed(1) + ',' + pos.posZ.toFixed(1) + ') + rw2d @(' + RW2D.lastTap.x.toFixed(0) + ',' + RW2D.lastTap.y.toFixed(0) + ')');
+              // ローカル画面上の radial wave 発火
+              //   ・click で既に発火済 (window.__clickPulseFiredForVid === vid) ならスキップ (位置正確性維持)
+              //   ・そうでなければ (キーボード / ホイール / スワイプ等) RW2D.lastTap 位置から発火
+              if (window.__clickPulseFiredForVid === vid) {
+                window.__clickPulseFiredForVid = null;   // 消費
+                log(kind + '-nav ' + vid + ' spawn @(' + pos.posX.toFixed(1) + ',' + pos.posZ.toFixed(1) + ') [click-pulse 既発火]');
+              } else {
+                try { _rw2dFirePulse(RW2D.lastTap.x, RW2D.lastTap.y, vid); } catch(_) {}
+                log(kind + '-nav ' + vid + ' spawn @(' + pos.posX.toFixed(1) + ',' + pos.posZ.toFixed(1) + ') + rw2d @(' + RW2D.lastTap.x.toFixed(0) + ',' + RW2D.lastTap.y.toFixed(0) + ') [hashchange]');
+              }
               _lastSpeedKey = null;   // 直後の速度ポーリングで同期
             }
           } else {
