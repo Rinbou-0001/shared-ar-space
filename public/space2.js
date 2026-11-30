@@ -1632,6 +1632,133 @@
     // BandWave の時刻進行を updater に別途登録 (updaters 側で clock.getDelta() が使える)
     window.__cubeWaveUpdate = function(dt) { _cubeWave.update(dt); };
 
+    // ===== 動画連動立方体プール =====
+    //   ・/space2/youtube が動画を開くたびに cube-spawn siteAction を受信
+    //   ・プール内の空いた cube を割当、ランダム位置 (三角形エリア内) に出現 + fade-in
+    //   ・動画の再生/速度変化で cube-speed → BandWave 速度更新 (0=停止)
+    //   ・動画を閉じる or 別動画遷移時に cube-despawn → fade-out して解放
+    //   ・固定立方体 (6.5, 0, 5.5) とは独立
+    const VIDEO_CUBE_POOL_SIZE = 5;
+    const VC_SIZE = 3;
+    const VC_H_MIN = 1, VC_H_MAX = 6;
+    const VC_HALF_PERIOD = 2;      // 高さアニメ 4s 周期
+    const VC_FADE_IN_SEC = 1.0;    // fade-in 1s
+    const VC_FADE_OUT_SEC = 1.5;   // fade-out 1.5s
+    const _videoCubes = [];
+    (function _buildVideoCubePool() {
+      for (let i = 0; i < VIDEO_CUBE_POOL_SIZE; i++) {
+        const geom = new THREE.BoxGeometry(VC_SIZE, VC_SIZE, VC_SIZE);
+        const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6, metalness: 0.0 });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.name = 'video-cube-' + i;
+        mesh.visible = false;
+        mesh.receiveShadow = true; mesh.castShadow = true;
+        scene.add(mesh);
+        const edges = new THREE.EdgesGeometry(geom, 1);
+        const edgeLines = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0xffff00 }));
+        mesh.add(edgeLines);
+        const wave = _createBandWave({ width: VC_SIZE, height: VC_SIZE, depth: VC_SIZE, color: 0x9c9c16 });
+        wave.group.name = 'video-cube-wave-' + i;
+        wave.group.visible = false;
+        wave.mesh.renderOrder = 10;
+        scene.add(wave.group);
+        _videoCubes.push({
+          mesh: mesh, wave: wave,
+          videoId: null,            // 割当中の videoId、null=free
+          state: 'free',            // 'free' | 'fade-in' | 'active' | 'fade-out'
+          posX: 0, posZ: 0,
+          fadeScale: 0,             // 0..1 倍率 (高さにかかる)
+          speed: 1.0,
+          birthT: 0,
+          fadeStartT: 0,
+        });
+      }
+      if (typeof log === 'function') log('[video-cube-pool] initialized N=' + VIDEO_CUBE_POOL_SIZE, 'ok');
+    })();
+
+    window.__videoCubeSpawn = function(data) {
+      if (!data || typeof data.target !== 'string') return;
+      const vid = data.target;
+      const posX = (typeof data.posX === 'number') ? data.posX : 0;
+      const posZ = (typeof data.posZ === 'number') ? data.posZ : 0;
+      const speed = (typeof data.speed === 'number') ? data.speed : 1.0;
+      const now = performance.now() / 1000;
+      // 同 videoId が既に active なら更新 (再送対策)
+      let cube = _videoCubes.find(c => c.videoId === vid);
+      if (!cube) {
+        // 空き or 最も古い active を再利用
+        cube = _videoCubes.find(c => c.state === 'free');
+        if (!cube) {
+          cube = _videoCubes.reduce((o, c) => (o.birthT < c.birthT) ? o : c);
+          // 古い cube を即時解放 (fade-out スキップ)
+          if (typeof log === 'function') log('[video-cube] pool full, evict ' + cube.videoId, 'warn');
+        }
+      }
+      cube.videoId = vid;
+      cube.posX = posX; cube.posZ = posZ;
+      cube.speed = speed;
+      cube.state = 'fade-in';
+      cube.fadeStartT = now;
+      cube.birthT = now;
+      cube.fadeScale = 0;
+      cube.mesh.visible = true;
+      cube.wave.group.visible = true;
+      cube.mesh.position.set(posX, 0, posZ);
+      cube.wave.group.position.set(posX, 0, posZ);
+      if (typeof log === 'function') log('[video-cube] spawn vid=' + vid.slice(0,8) + ' @(' + posX.toFixed(1) + ',' + posZ.toFixed(1) + ') speed=' + speed, 'ok');
+    };
+
+    window.__videoCubeSpeed = function(data) {
+      if (!data || typeof data.target !== 'string') return;
+      const cube = _videoCubes.find(c => c.videoId === data.target);
+      if (!cube) return;
+      cube.speed = (typeof data.speed === 'number') ? data.speed : 1.0;
+      if (typeof log === 'function') log('[video-cube] speed vid=' + data.target.slice(0,8) + ' → ' + cube.speed, 'ok');
+    };
+
+    window.__videoCubeDespawn = function(data) {
+      if (!data || typeof data.target !== 'string') return;
+      const cube = _videoCubes.find(c => c.videoId === data.target);
+      if (!cube || cube.state === 'free') return;
+      cube.state = 'fade-out';
+      cube.fadeStartT = performance.now() / 1000;
+      if (typeof log === 'function') log('[video-cube] despawn vid=' + data.target.slice(0,8), 'ok');
+    };
+
+    // 毎フレーム tick: 高さアニメ (全 cube 共通位相) + fadeScale + BandWave 速度連動
+    function _videoCubeTick(dt) {
+      const now = performance.now() / 1000;
+      // 高さアニメ (全 cube 同位相、固定立方体と同じ 4s 周期 sin ease)
+      const animT = now % (VC_HALF_PERIOD * 2);
+      const phase = animT < VC_HALF_PERIOD ? (animT / VC_HALF_PERIOD) : (2 - animT / VC_HALF_PERIOD);
+      const eased = 0.5 - 0.5 * Math.cos(phase * Math.PI);
+      const h = VC_H_MIN + (VC_H_MAX - VC_H_MIN) * eased;
+      for (const c of _videoCubes) {
+        if (c.state === 'free') continue;
+        // fade 計算
+        if (c.state === 'fade-in') {
+          c.fadeScale = Math.min(1, (now - c.fadeStartT) / VC_FADE_IN_SEC);
+          if (c.fadeScale >= 1) c.state = 'active';
+        } else if (c.state === 'fade-out') {
+          c.fadeScale = Math.max(0, 1 - (now - c.fadeStartT) / VC_FADE_OUT_SEC);
+          if (c.fadeScale <= 0) {
+            c.state = 'free';
+            c.videoId = null;
+            c.mesh.visible = false;
+            c.wave.group.visible = false;
+            continue;
+          }
+        }
+        const effH = h * c.fadeScale;
+        c.mesh.scale.y = effH / VC_SIZE;
+        c.mesh.position.y = effH / 2;
+        c.wave.group.scale.y = effH / VC_SIZE;
+        // BandWave 速度: dt * speed (元々 wave.update 内で dt*2.8)
+        c.wave.update(dt * c.speed);
+      }
+    }
+    window.__videoCubeTick = _videoCubeTick;
+
     // ===== Shibuya ラジアルウェーブ (案 X: 床面マテリアル方式 + Pulse 発火式) =====
     //   床面と同じ Y レベルの薄い平面 (100m × 100m) に 1 枚の ShaderMaterial を貼り、
     //   fragment で "どの 1m セルに属するか" を算出 → セル中心 → 原点距離。
@@ -8355,16 +8482,26 @@
 
       // /space2/youtube や将来の子クライアントが emit する siteAction を受信
       //   → 床面 radial wave pulse + 効果 11 街並み色伝播を発火
-      //   (元は 効果10 ハンドラに同居していたが Phase A 削除で消失、ここで再追加)
+      //   → cube-spawn/speed/despawn で動画立方体プール制御
       socket.on('siteAction', (data) => {
         if (!data || typeof data !== 'object') return;
         try {
-          if (typeof window.__fireRadialPulse === 'function') {
-            window.__fireRadialPulse();
+          const act = (typeof data.action === 'string') ? data.action : '?';
+          // 動画立方体プール連動 (優先ハンドリング、他エフェクトと独立)
+          if (act === 'cube-spawn' && typeof window.__videoCubeSpawn === 'function') {
+            window.__videoCubeSpawn(data);
+          } else if (act === 'cube-speed' && typeof window.__videoCubeSpeed === 'function') {
+            window.__videoCubeSpeed(data);
+          } else if (act === 'cube-despawn' && typeof window.__videoCubeDespawn === 'function') {
+            window.__videoCubeDespawn(data);
+          } else {
+            // 通常の siteAction: radial wave 発火
+            if (typeof window.__fireRadialPulse === 'function') {
+              window.__fireRadialPulse();
+            }
           }
           const cid = (typeof data.clientId === 'string') ? data.clientId.slice(0, 6) : '?';
           const site = (typeof data.site === 'string') ? data.site : '?';
-          const act  = (typeof data.action === 'string') ? data.action : '?';
           log('[site-act] ' + site + '/' + act + ' from=' + cid, 'ok');
         } catch (err) {
           log('[site-act] handler err: ' + err.message, 'err');
@@ -8702,6 +8839,8 @@
     if (typeof window.__fixedCubeTick === 'function') updaters.push(window.__fixedCubeTick);
     // BandWave 時刻進行 (dt を渡して uTime を更新、updaters の各関数は (dt) を受け取る呼出に対応済)
     if (typeof window.__cubeWaveUpdate === 'function') updaters.push(window.__cubeWaveUpdate);
+    // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
+    if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用
     updaters.push(_physicsTick);
     // スプレー発射 tick (press 継続中 + 4 秒経過で発射)

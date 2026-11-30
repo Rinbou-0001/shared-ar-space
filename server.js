@@ -605,7 +605,9 @@ io.on('connection', (socket) => {
   //   → 他クライアント (送信者を除く) へ 'siteAction' broadcast
   //   マスター / オブザーバーが受信し、可視化・Energy ブースト等に使用
   const ALLOWED_SITE_ACTIONS = new Set([
-    'video-select', 'logo-tap', 'category', 'nav', 'recommendation-select', 'search', 'scroll', 'generic'
+    'video-select', 'logo-tap', 'category', 'nav', 'recommendation-select', 'search', 'scroll', 'generic',
+    // 動画連動立方体プール用
+    'cube-spawn', 'cube-speed', 'cube-despawn'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -623,6 +625,10 @@ io.on('connection', (socket) => {
     if (typeof data.target === 'string' && data.target.length <= 64) relayed.target = data.target;
     if (typeof data.query === 'string' && data.query.length <= 80) relayed.query = data.query;
     if (typeof data.title === 'string' && data.title.length <= 120) relayed.title = data.title;
+    // cube-spawn/speed/despawn 用追加フィールド
+    if (typeof data.posX === 'number' && isFinite(data.posX)) relayed.posX = data.posX;
+    if (typeof data.posZ === 'number' && isFinite(data.posZ)) relayed.posZ = data.posZ;
+    if (typeof data.speed === 'number' && isFinite(data.speed)) relayed.speed = Math.max(0, Math.min(5, data.speed));
     socket.broadcast.emit('siteAction', relayed);
   });
 

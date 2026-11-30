@@ -111,6 +111,11 @@
       _env.shortsHashHandler = null;
       _env.shortsHashWin = null;
     }
+    // Playback ポーラー停止
+    if (_env.playbackPoller) {
+      try { clearInterval(_env.playbackPoller); } catch(_) {}
+      _env.playbackPoller = null;
+    }
     if (_env.mutObs) { try { _env.mutObs.disconnect(); } catch(_) {} }
     _env.attached = false;
     _env.attachedWin = null;
@@ -241,35 +246,111 @@
       if (_env.shortsHashHandler) {
         try { iframeWin.removeEventListener('hashchange', _env.shortsHashHandler); } catch(_) {}
       }
-      let _lastShortsId = null;
+      // ==== 動画連動立方体プール ====
+      //   ・#watch/X or #shorts/X 遷移 → ランダム位置 + 現速度 で cube-spawn 発火
+      //   ・以降動画の play/pause/speed 変化を 500ms 間隔で監視して cube-speed 発火
+      //   ・前動画は hash 離脱で cube-despawn 発火
+      let _lastVideoId = null;
+      let _lastSpeedKey = null;   // "<playing>:<speed>" でコンボ比較
+      // 三角形スポーン: 原点 apex、yaw=-130° 方向に広がる二等辺三角形 (底辺 20m, 頂角 120°)
+      //   triangle height = 10 / tan(60°) ≈ 5.77m, half-base = 10m
+      const INIT_YAW_DEG = -130;
+      const TRI_HALF_BASE = 10;
+      const TRI_HEIGHT = 10 / Math.tan(60 * Math.PI / 180);
+      function _genSpawnPos() {
+        // 面積均等化のため r は sqrt(random) に
+        const r = Math.sqrt(Math.random());   // 0..1 (深さ比率)
+        const t = Math.random() * 2 - 1;      // -1..1 (横オフセット比率)
+        const depth = r * TRI_HEIGHT;
+        const lateral = t * r * TRI_HALF_BASE;
+        // yaw 方向 forward = (-sin yaw, 0, -cos yaw) = (sin 130°, 0, -cos(-130°)*-1) = (0.766, 0, 0.643)
+        const yawRad = INIT_YAW_DEG * Math.PI / 180;
+        const fx = -Math.sin(yawRad), fz = -Math.cos(yawRad);
+        // right = up × forward
+        const rx = fz, rz = -fx;
+        return { posX: fx * depth + rx * lateral, posZ: fz * depth + rz * lateral };
+      }
+      function _getPlayerState() {
+        try {
+          const p = doc.querySelector('.sim-player');
+          if (!p) return { playing: false, speed: 1.0 };
+          const playing = p.dataset.playing === 'yes';
+          const sel = p.querySelector('select.speed');
+          const speed = sel ? Number(sel.value) || 1.0 : 1.0;
+          return { playing, speed };
+        } catch (_) { return { playing: false, speed: 1.0 }; }
+      }
+      function _onVideoLeave() {
+        if (_lastVideoId) {
+          emitSiteAction({ action: 'cube-despawn', target: _lastVideoId });
+          log('cube-despawn ' + _lastVideoId);
+          _lastVideoId = null;
+          _lastSpeedKey = null;
+        }
+      }
       const handler = () => {
         try {
           const h = iframeWin.location.hash || '';
-          const m = h.match(/^#shorts\/(.+?)(?:\?.*)?$/);
+          const mShorts = h.match(/^#shorts\/(.+?)(?:\?.*)?$/);
+          const mWatch  = h.match(/^#watch\/(.+?)(?:\?.*)?$/);
+          const m = mShorts || mWatch;
           if (m) {
             const vid = decodeURIComponent(m[1]);
-            if (vid !== _lastShortsId) {
-              _lastShortsId = vid;
+            if (vid !== _lastVideoId) {
+              // 前動画を despawn
+              if (_lastVideoId) {
+                emitSiteAction({ action: 'cube-despawn', target: _lastVideoId });
+              }
+              _lastVideoId = vid;
+              // 従来の video-select (radial wave 用) + 新 cube-spawn を両方送る
+              const kind = mShorts ? 'shorts' : 'watch';
               emitSiteAction({
                 action: 'video-select',
                 target: vid.slice(0, 48),
-                title: 'shorts:' + vid.slice(0, 20),
+                title: kind + ':' + vid.slice(0, 20),
               });
-              log('shorts-nav ' + vid + ' (hashchange)');
+              // ランダム位置生成 + 初期速度 (render 直後なので一旦 1x 想定)
+              const pos = _genSpawnPos();
+              emitSiteAction({
+                action: 'cube-spawn',
+                target: vid.slice(0, 48),
+                posX: +pos.posX.toFixed(2),
+                posZ: +pos.posZ.toFixed(2),
+                speed: 1.0,
+              });
+              log(kind + '-nav ' + vid + ' spawn @(' + pos.posX.toFixed(1) + ',' + pos.posZ.toFixed(1) + ')');
+              _lastSpeedKey = null;   // 直後の速度ポーリングで同期
             }
           } else {
-            // shorts 以外のページに戻った → 次回 shorts 入室時に再発火を許可
-            _lastShortsId = null;
+            // 動画 page 以外へ戻った → despawn
+            _onVideoLeave();
           }
-        } catch (err) { log('shorts hashchange err: ' + err.message); }
+        } catch (err) { log('video hashchange err: ' + err.message); }
       };
       iframeWin.addEventListener('hashchange', handler);
       _env.shortsHashHandler = handler;
       _env.shortsHashWin = iframeWin;
-      // 初回チェック (iframe が既に #shorts/xxx でロードされているケース)
-      handler();
+      handler();   // 初回チェック
+
+      // Playback 状態ポーリング (500ms): play/pause/speed 変化を検出して cube-speed 送信
+      if (_env.playbackPoller) { try { clearInterval(_env.playbackPoller); } catch(_) {} }
+      _env.playbackPoller = setInterval(() => {
+        if (!_lastVideoId) return;
+        const s = _getPlayerState();
+        const effSpeed = s.playing ? s.speed : 0;   // 停止時は速度 0
+        const key = s.playing + ':' + effSpeed;
+        if (key !== _lastSpeedKey) {
+          _lastSpeedKey = key;
+          emitSiteAction({
+            action: 'cube-speed',
+            target: _lastVideoId,
+            speed: effSpeed,
+          });
+          log('cube-speed ' + _lastVideoId + ' → ' + effSpeed + 'x (playing=' + s.playing + ')');
+        }
+      }, 500);
     }
-    log('specific listeners attached (video-card/short-card/brand/chip/nav-link/recommend/search/shorts-hashchange) [v4]');
+    log('specific listeners attached (video-card/short-card/brand/chip/nav-link/recommend/search/video-hashchange + cube pool) [v4]');
   }
 
   function emitSiteAction(data) {
