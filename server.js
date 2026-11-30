@@ -609,7 +609,9 @@ io.on('connection', (socket) => {
     // 動画連動立方体プール用
     'cube-spawn', 'cube-speed', 'cube-despawn',
     // チャンネル登録・いいね連動 radial wave
-    'channel-subscribe', 'channel-like'
+    'channel-subscribe', 'channel-like',
+    // /space2/x 専用アクション (将来拡張用、現状は minimum 実装)
+    'post-select', 'post-like', 'repost', 'follow', 'media-view', 'trend-select', 'profile-view'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;

@@ -49,7 +49,8 @@
       { "source": "/space2",            "destination": "/space2.html" },
       { "source": "/space2-snap",       "destination": "/space2-snap.html" },
       { "source": "/space3",            "destination": "/space3.html" },
-      { "source": "/space2/youtube",    "destination": "/space2-youtube.html" }
+      { "source": "/space2/youtube",    "destination": "/space2-youtube.html" },
+      { "source": "/space2/x",          "destination": "/space2-x.html" }
     ]
   }
 }
