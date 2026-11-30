@@ -1530,7 +1530,88 @@
         log('[fixed-cube] 3x3 base @(' + CUBE_CX + ',0,' + CUBE_CZ + '), h anim 1-6m / 4s, yellow border', 'ok');
       }
     })();
-    // 毎フレーム tick (updaters に後で push): scale.y + position.y
+    // ===== BandWave (Claude参照/BandWave) インライン化 =====
+    //   立方体の 4 側面に沿って「波打つドット列」を周回させる装飾シェーダ
+    //   ・BufferGeometry + カスタム attribute waveCoord(vec4) + ShaderMaterial
+    //   ・height は生成時固定、scale.y で立方体の高さアニメに追従させる
+    //   ・Three.js r150 互換: `#include <colorspace_fragment>` → `<encodings_fragment>` に差替え
+    function _createBandWave(opts) {
+      const o = opts || {};
+      const width = (typeof o.width === 'number') ? o.width : 180;
+      const height = (typeof o.height === 'number') ? o.height : 278;
+      const depth = (typeof o.depth === 'number') ? o.depth : 146;
+      const color = (typeof o.color === 'number') ? o.color : 0x9c9c16;
+      const group = new THREE.Group();
+      const perimeter = 2 * (width + depth), rows = 17;
+      const corners = [[-width/2, depth/2], [width/2, depth/2], [width/2, -depth/2], [-width/2, -depth/2]];
+      const lengths = [width, depth, width, depth];
+      const geometry = new THREE.BufferGeometry();
+      const positions = [], coords = [], indices = [];
+      let offset = 0;
+      for (let f = 0; f < 4; f++) {
+        const a = corners[f], b = corners[(f + 1) % 4], len = lengths[f];
+        const cols = Math.max(6, Math.round(rows * len / height));
+        const nx = (b[1] - a[1]) / len, nz = (a[0] - b[0]) / len;
+        const e = Math.max(width, height, depth) * 0.0001;
+        const start = positions.length / 3;
+        for (const uv of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+          const u = uv[0], v = uv[1];
+          positions.push(a[0] + (b[0] - a[0]) * u - nx * e, v * height, a[1] + (b[1] - a[1]) * u - nz * e);
+          coords.push(u * cols, v * rows, (offset + u * len) / perimeter, len / cols / perimeter);
+        }
+        indices.push(start, start + 1, start + 2, start, start + 2, start + 3);
+        offset += len;
+      }
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geometry.setAttribute('waveCoord', new THREE.Float32BufferAttribute(coords, 4));
+      geometry.setIndex(indices);
+      const material = new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(color) }, uEnabled: { value: 1 } },
+        vertexShader: 'attribute vec4 waveCoord; varying vec4 vWave; void main(){vWave=waveCoord;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+        fragmentShader:
+          'uniform float uTime; uniform vec3 uColor; uniform float uEnabled; varying vec4 vWave;\n' +
+          'void main(){\n' +
+          '  vec2 cell=fract(vWave.xy)-0.5;\n' +
+          '  float s=vWave.z-cell.x*vWave.w;\n' +
+          '  float v=(floor(vWave.y)+0.5)/17.0;\n' +
+          '  float phase=6.28318530718*(s*4.0-uTime*0.35);\n' +
+          '  float k=exp(-pow(abs((v-0.5-0.65*0.43*0.7*sin(phase))/((0.015+0.21)*1.8)),6.0));\n' +
+          '  float activity=0.2+0.8*k;\n' +
+          '  float pulse=0.5+0.5*sin(phase+v*8.0+uTime*2.0);\n' +
+          '  float scale=clamp(0.9-0.2*0.6+0.2*0.75*pulse,0.0,1.0)*(0.45+0.55*activity);\n' +
+          '  vec2 aa=max(fwidth(vWave.xy),vec2(0.0001));\n' +
+          '  vec2 mask=1.0-smoothstep(vec2(scale*0.5)-aa*0.5,vec2(scale*0.5)+aa*0.5,abs(cell));\n' +
+          '  gl_FragColor=vec4(uColor,mask.x*mask.y*activity*0.95*uEnabled);\n' +
+          '  #include <encodings_fragment>\n' +
+          '}',
+      });
+      const mesh = new THREE.Mesh(geometry, material);
+      group.add(mesh);
+      let playing = true;
+      return {
+        group: group, material: material, mesh: mesh,
+        update: function(dt) {
+          if (playing && Number.isFinite(dt) && dt >= 0) material.uniforms.uTime.value += dt * 2.8;
+        },
+        play:  function() { playing = true;  material.uniforms.uEnabled.value = 1; },
+        pause: function() { playing = false; },
+        stop:  function() { playing = false; material.uniforms.uTime.value = 0; material.uniforms.uEnabled.value = 0; },
+      };
+    }
+
+    // 固定立方体 (3×3×3 base) に BandWave を貼る
+    //   ・width=3, depth=3, height=3 (m 単位) で生成 → 立方体と同サイズ
+    //   ・scene 直下に配置、tick で scale.y + position を立方体に合わせる
+    //   ・renderOrder を立方体より大きく (透明合成で後描画)
+    const _cubeWave = _createBandWave({ width: CUBE_SIZE, height: CUBE_SIZE, depth: CUBE_SIZE, color: 0x9c9c16 });
+    _cubeWave.group.name = 'fixed-cube-bandwave';
+    _cubeWave.group.position.set(CUBE_CX, 0, CUBE_CZ);   // 床面接地、tick で scale.y 更新
+    _cubeWave.mesh.renderOrder = 10;                      // 立方体 mesh より後に描画
+    scene.add(_cubeWave.group);
+    if (typeof log === 'function') log('[bandwave] attached to fixed-cube @(' + CUBE_CX + ',0,' + CUBE_CZ + ') base=3m', 'ok');
+
+    // 毎フレーム tick (updaters に後で push): scale.y + position.y + BandWave 連動
     function _fixedCubeTick() {
       if (!_fixedCubeMesh) return;
       const t = (performance.now() / 1000) % (CUBE_HALF_PERIOD * 2);  // 0..4s
@@ -1541,8 +1622,12 @@
       const h = CUBE_H_MIN + (CUBE_H_MAX - CUBE_H_MIN) * eased;
       _fixedCubeMesh.scale.y = h / CUBE_SIZE;
       _fixedCubeMesh.position.y = h / 2;
+      // BandWave: 立方体と同じ XZ 位置、床面から現在高さ h まで伸縮 (local y=0..3 → world y=0..h)
+      _cubeWave.group.scale.y = h / CUBE_SIZE;
     }
     window.__fixedCubeTick = _fixedCubeTick;
+    // BandWave の時刻進行を updater に別途登録 (updaters 側で clock.getDelta() が使える)
+    window.__cubeWaveUpdate = function(dt) { _cubeWave.update(dt); };
 
     // ===== Shibuya ラジアルウェーブ (案 X: 床面マテリアル方式 + Pulse 発火式) =====
     //   床面と同じ Y レベルの薄い平面 (100m × 100m) に 1 枚の ShaderMaterial を貼り、
@@ -8612,6 +8697,8 @@
     if (typeof window.__radialWaveTick === 'function') updaters.push(window.__radialWaveTick);
     // 固定立方体のアニメーション tick (高さ 1m↔6m、sin ease、全周期 4s)
     if (typeof window.__fixedCubeTick === 'function') updaters.push(window.__fixedCubeTick);
+    // BandWave 時刻進行 (dt を渡して uTime を更新、updaters の各関数は (dt) を受け取る呼出に対応済)
+    if (typeof window.__cubeWaveUpdate === 'function') updaters.push(window.__cubeWaveUpdate);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用
     updaters.push(_physicsTick);
     // スプレー発射 tick (press 継続中 + 4 秒経過で発射)
