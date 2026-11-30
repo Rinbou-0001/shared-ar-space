@@ -1241,7 +1241,8 @@
     // ===== 効果14 (昼光照明) 用: HemisphereLight を追加、初期 OFF (intensity=0) =====
     //   ・ON 時: sceneAmbient 強度 0 / hemiLight intensity 0.6 / dirLight 色 #fff5e6, 強度 2.5, 位置 (100,200,100)
     //   ・OFF 時: sceneAmbient 元強度復元 / hemiLight intensity 0 / dirLight 元の色/強度/位置復元
-    const hemiLight = new THREE.HemisphereLight(0xb1d8ff, 0x888877, 0.0);
+    // 案 A: 地面色を実際の床色 (white) に合わせて影面の反射光を強化、柔らかい影に
+    const hemiLight = new THREE.HemisphereLight(0xb1d8ff, 0xffffff, 0.0);
     hemiLight.name = 'hemi-daylight';
     scene.add(hemiLight);
     // 効果14 OFF 時に復元するデフォルト値のスナップショット (生成時に捕捉)
