@@ -252,11 +252,13 @@
       //   ・前動画は hash 離脱で cube-despawn 発火
       let _lastVideoId = null;
       let _lastSpeedKey = null;   // "<playing>:<speed>" でコンボ比較
-      // 三角形スポーン: 原点 apex、yaw=-130° 方向に広がる二等辺三角形 (底辺 20m, 頂角 120°)
-      //   triangle height = 10 / tan(60°) ≈ 5.77m, half-base = 10m
+      // 三角形スポーン: 原点 apex、yaw=-130° 方向に広がる二等辺三角形
+      //   仕様: 等辺 (頂点→底辺端) = 20m、頂角 = 120°
+      //   → 底辺 ≈ 34.64m (長辺)、奥行き = 10m
       const INIT_YAW_DEG = -130;
-      const TRI_HALF_BASE = 10;
-      const TRI_HEIGHT = 10 / Math.tan(60 * Math.PI / 180);
+      const TRI_EQUAL = 20;
+      const TRI_HALF_BASE = TRI_EQUAL * Math.sin(60 * Math.PI / 180);   // ≈ 17.32m
+      const TRI_HEIGHT   = TRI_EQUAL * Math.cos(60 * Math.PI / 180);    // = 10m
       function _genSpawnPos() {
         // 面積均等化のため r は sqrt(random) に
         const r = Math.sqrt(Math.random());   // 0..1 (深さ比率)
