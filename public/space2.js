@@ -1682,8 +1682,8 @@
     //         Q5-a (0.3s で縮小)、Q6-b (prev の fade-out も 0.3s に短縮)、Q7 (yellow 固定)
     //         Q8-c (連続選択で旧線を即時削除、新線に置換)、Q9 (prev 不在時は線無し)、Q10-c (プール内最古 active)
     const VC_LINK_WIDTH = 0.1;          // 10cm 幅の帯
-    const VC_LINK_APEX_SEC = 2.0;       // target 誕生から 2s で apex 到達
-    const VC_LINK_SHRINK_SEC = 0.3;     // 線縮小 + prev fade-out の時間
+    const VC_LINK_APEX_SEC = 2.0;       // target 誕生から 2s で apex 到達 (同時に成長アニメの時間)
+    const VC_LINK_SHRINK_SEC = 1.0;     // 線縮小 + prev fade-out の時間 (案 A 修正: 0.3 → 1.0)
     let _videoCubeLink = null;          // { prev, target, state ('linking'|'shrinking'), shrinkStartT }
     const _linkMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(1, VC_LINK_WIDTH),   // 長さ 1m × 幅 0.1m (scale.x で length 制御)
@@ -1840,22 +1840,25 @@
           const ax = link.prev.posX,   ay = prevTopY, az = link.prev.posZ;
           const bx = link.target.posX, by = tgtTopY,  bz = link.target.posZ;
           // state 遷移: linking → shrinking (target apex 到達)
-          if (link.state === 'linking') {
-            const elapsedTarget = now - link.target.birthT;
-            if (elapsedTarget >= VC_LINK_APEX_SEC) {
-              link.state = 'shrinking';
-              link.shrinkStartT = now;
-              // prev の fade-out を短縮版 (0.3s) で開始
-              link.prev.state = 'fade-out';
-              link.prev.fadeStartT = now;
-              link.prev.linkedFadeOutDur = VC_LINK_SHRINK_SEC;
-              link.prev.linkedDespawnPending = false;
-              if (typeof log === 'function') log('[video-cube-link] apex → shrink + prev fade-out (0.3s)', 'ok');
-            }
+          const elapsedTarget = now - link.target.birthT;
+          if (link.state === 'linking' && elapsedTarget >= VC_LINK_APEX_SEC) {
+            link.state = 'shrinking';
+            link.shrinkStartT = now;
+            // prev の fade-out を短縮版 (VC_LINK_SHRINK_SEC = 1.0s) で開始
+            link.prev.state = 'fade-out';
+            link.prev.fadeStartT = now;
+            link.prev.linkedFadeOutDur = VC_LINK_SHRINK_SEC;
+            link.prev.linkedDespawnPending = false;
+            if (typeof log === 'function') log('[video-cube-link] apex → shrink + prev fade-out (' + VC_LINK_SHRINK_SEC + 's)', 'ok');
           }
-          // 縮小進行度計算 (0=A→B 全長、1=B 点に収束)
+          // 両端点の進行度計算:
+          //   growthT: linking 中、0→1 で B 側端点が A から B へ徐々に伸びる (成長)
+          //   shrinkT: shrinking 中、0→1 で A 側端点が A から B へ縮む (消滅)
+          let growthT = 1;
           let shrinkT = 0;
-          if (link.state === 'shrinking') {
+          if (link.state === 'linking') {
+            growthT = Math.min(1, elapsedTarget / VC_LINK_APEX_SEC);
+          } else if (link.state === 'shrinking') {
             shrinkT = Math.min(1, (now - link.shrinkStartT) / VC_LINK_SHRINK_SEC);
             if (shrinkT >= 1) {
               _linkMesh.visible = false;
@@ -1863,16 +1866,19 @@
             }
           }
           if (_videoCubeLink) {
-            // 有効 A 点 = B + (A - B) * (1 - shrinkT)
-            const effShrinkFactor = 1 - shrinkT;
-            const effAX = bx + (ax - bx) * effShrinkFactor;
-            const effAY = by + (ay - by) * effShrinkFactor;
-            const effAZ = bz + (az - bz) * effShrinkFactor;
-            const dx = bx - effAX, dy = by - effAY, dz = bz - effAZ;
+            // 有効 A 点 = A + (B - A) * shrinkT  (= A が B へ寄っていく)
+            // 有効 B 点 = A + (B - A) * growthT (= B 端が A から徐々に B へ伸びる)
+            const effAX = ax + (bx - ax) * shrinkT;
+            const effAY = ay + (by - ay) * shrinkT;
+            const effAZ = az + (bz - az) * shrinkT;
+            const effBX = ax + (bx - ax) * growthT;
+            const effBY = ay + (by - ay) * growthT;
+            const effBZ = az + (bz - az) * growthT;
+            const dx = effBX - effAX, dy = effBY - effAY, dz = effBZ - effAZ;
             const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (length > 0.01) {
               _linkMesh.visible = true;
-              _linkMesh.position.set((effAX + bx) * 0.5, (effAY + by) * 0.5, (effAZ + bz) * 0.5);
+              _linkMesh.position.set((effAX + effBX) * 0.5, (effAY + effBY) * 0.5, (effAZ + effBZ) * 0.5);
               _linkMesh.scale.set(length, 1, 1);
               _linkTmpDir.set(dx, dy, dz).normalize();
               _linkMesh.quaternion.setFromUnitVectors(_linkXAxis, _linkTmpDir);
