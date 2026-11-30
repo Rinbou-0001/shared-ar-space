@@ -1552,7 +1552,8 @@
         const a = corners[f], b = corners[(f + 1) % 4], len = lengths[f];
         const cols = Math.max(6, Math.round(rows * len / height));
         const nx = (b[1] - a[1]) / len, nz = (a[0] - b[0]) / len;
-        const e = Math.max(width, height, depth) * 0.0001;
+        // 案 A: Z-fighting 対策でオフセット量を増加 (0.3mm → 5mm)
+        const e = 0.005;
         const start = positions.length / 3;
         for (const uv of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
           const u = uv[0], v = uv[1];
@@ -1566,7 +1567,8 @@
       geometry.setAttribute('waveCoord', new THREE.Float32BufferAttribute(coords, 4));
       geometry.setIndex(indices);
       const material = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        // 案 B: depthTest: false で深度競合そのものを回避。renderOrder=10 で描画順を保証
+        transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
         uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(color) }, uEnabled: { value: 1 } },
         vertexShader: 'attribute vec4 waveCoord; varying vec4 vWave; void main(){vWave=waveCoord;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
         fragmentShader:
