@@ -1676,6 +1676,27 @@
       if (typeof log === 'function') log('[video-cube-pool] initialized N=' + VIDEO_CUBE_POOL_SIZE, 'ok');
     })();
 
+    // ===== 動画立方体リンク (太線) =====
+    //   prev 立方体の上面中央 → target 立方体の上面中央 を結ぶ黄色太線 (0.1m 幅の PlaneGeometry 帯)
+    //   仕様: Q1-a (上面 → 上面)、Q2-a (直線)、Q3-b (PlaneGeometry)、Q4-a (target 誕生 + 2s で apex 検出)
+    //         Q5-a (0.3s で縮小)、Q6-b (prev の fade-out も 0.3s に短縮)、Q7 (yellow 固定)
+    //         Q8-c (連続選択で旧線を即時削除、新線に置換)、Q9 (prev 不在時は線無し)、Q10-c (プール内最古 active)
+    const VC_LINK_WIDTH = 0.1;          // 10cm 幅の帯
+    const VC_LINK_APEX_SEC = 2.0;       // target 誕生から 2s で apex 到達
+    const VC_LINK_SHRINK_SEC = 0.3;     // 線縮小 + prev fade-out の時間
+    let _videoCubeLink = null;          // { prev, target, state ('linking'|'shrinking'), shrinkStartT }
+    const _linkMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, VC_LINK_WIDTH),   // 長さ 1m × 幅 0.1m (scale.x で length 制御)
+      new THREE.MeshBasicMaterial({ color: 0xffff00, side: THREE.DoubleSide })
+    );
+    _linkMesh.name = 'video-cube-link';
+    _linkMesh.visible = false;
+    _linkMesh.frustumCulled = false;
+    scene.add(_linkMesh);
+    // 一時 Vector3 (GC 回避)
+    const _linkTmpDir = new THREE.Vector3();
+    const _linkXAxis = new THREE.Vector3(1, 0, 0);
+
     window.__videoCubeSpawn = function(data, colorHex) {
       if (!data || typeof data.target !== 'string') return;
       const vid = data.target;
@@ -1712,6 +1733,35 @@
         const colorStr = (typeof colorHex === 'number') ? '#' + colorHex.toString(16).padStart(6, '0') : 'default';
         log('[video-cube] spawn vid=' + vid.slice(0,8) + ' @(' + posX.toFixed(1) + ',' + posZ.toFixed(1) + ') speed=' + speed + ' color=' + colorStr, 'ok');
       }
+
+      // ===== 動画リンク (太線) 生成 =====
+      //   Q10-c: プール内最古 active (自分以外) を prev として選択
+      //   Q8-c: 既存リンクがあれば即時削除して置換
+      //   Q9: prev 不在時は線を生成しない
+      const activeCubes = _videoCubes.filter(c => c.state !== 'free' && c.videoId !== vid);
+      const prev = activeCubes.length > 0
+        ? activeCubes.reduce((o, c) => (o.birthT < c.birthT) ? o : c)
+        : null;
+      if (prev) {
+        // 既存 link 解除: 以前 prev として指定されていた cube の pending フラグをクリア
+        if (_videoCubeLink && _videoCubeLink.prev && _videoCubeLink.prev !== prev) {
+          _videoCubeLink.prev.linkedDespawnPending = false;
+        }
+        _videoCubeLink = {
+          prev: prev,
+          target: cube,
+          state: 'linking',       // 'linking' (target 伸長中) | 'shrinking' (縮小中)
+          shrinkStartT: 0,
+        };
+        prev.linkedDespawnPending = true;   // サーバーからの cube-despawn を無視するフラグ
+        if (typeof log === 'function') {
+          log('[video-cube-link] create prev=' + prev.videoId.slice(0,8) + ' → target=' + vid.slice(0,8), 'ok');
+        }
+      } else {
+        // 初回動画選択 (prev 無し) — 線は出さない
+        _videoCubeLink = null;
+        _linkMesh.visible = false;
+      }
     };
 
     window.__videoCubeSpeed = function(data) {
@@ -1726,8 +1776,14 @@
       if (!data || typeof data.target !== 'string') return;
       const cube = _videoCubes.find(c => c.videoId === data.target);
       if (!cube || cube.state === 'free') return;
+      // リンク対象として管理中 → 線の apex 検出で fade-out するため ここでは無視
+      if (cube.linkedDespawnPending) {
+        if (typeof log === 'function') log('[video-cube] despawn deferred (link pending) ' + data.target.slice(0,8), 'ok');
+        return;
+      }
       cube.state = 'fade-out';
       cube.fadeStartT = performance.now() / 1000;
+      cube.linkedFadeOutDur = null;   // 通常の VC_FADE_OUT_SEC を使用
       if (typeof log === 'function') log('[video-cube] despawn vid=' + data.target.slice(0,8), 'ok');
     };
 
@@ -1748,12 +1804,16 @@
           c.fadeScale = Math.min(1, (now - c.fadeStartT) / VC_FADE_IN_SEC);
           if (c.fadeScale >= 1) c.state = 'active';
         } else if (c.state === 'fade-out') {
-          c.fadeScale = Math.max(0, 1 - (now - c.fadeStartT) / VC_FADE_OUT_SEC);
+          // link 経由の fade-out は linkedFadeOutDur (0.3s) を使用、通常は VC_FADE_OUT_SEC (1.5s)
+          const fadeDur = (typeof c.linkedFadeOutDur === 'number') ? c.linkedFadeOutDur : VC_FADE_OUT_SEC;
+          c.fadeScale = Math.max(0, 1 - (now - c.fadeStartT) / fadeDur);
           if (c.fadeScale <= 0) {
             c.state = 'free';
             c.videoId = null;
             c.mesh.visible = false;
             c.wave.group.visible = false;
+            c.linkedFadeOutDur = null;
+            c.linkedDespawnPending = false;
             continue;
           }
         }
@@ -1763,6 +1823,64 @@
         c.wave.group.scale.y = effH / VC_SIZE;
         // BandWave 速度: dt * speed (元々 wave.update 内で dt*2.8)
         c.wave.update(dt * c.speed);
+      }
+      // ===== リンク太線更新 =====
+      if (_videoCubeLink) {
+        const link = _videoCubeLink;
+        // target or prev が free になったらリンクキャンセル
+        if (link.target.state === 'free' || link.prev.state === 'free') {
+          _linkMesh.visible = false;
+          if (link.prev && link.prev.state !== 'free') link.prev.linkedDespawnPending = false;
+          _videoCubeLink = null;
+        } else {
+          // 両立方体の上面中央 world 位置 (base position + scale.y で top を算出)
+          // mesh.scale.y 倍された BoxGeometry 3m の top = position.y + (3/2) * scale.y = position.y + 1.5 * (effH/3) = position.y + effH/2 = effH (接地してるので top=effH)
+          const prevTopY = link.prev.mesh.position.y + VC_SIZE * 0.5 * link.prev.mesh.scale.y;
+          const tgtTopY  = link.target.mesh.position.y + VC_SIZE * 0.5 * link.target.mesh.scale.y;
+          const ax = link.prev.posX,   ay = prevTopY, az = link.prev.posZ;
+          const bx = link.target.posX, by = tgtTopY,  bz = link.target.posZ;
+          // state 遷移: linking → shrinking (target apex 到達)
+          if (link.state === 'linking') {
+            const elapsedTarget = now - link.target.birthT;
+            if (elapsedTarget >= VC_LINK_APEX_SEC) {
+              link.state = 'shrinking';
+              link.shrinkStartT = now;
+              // prev の fade-out を短縮版 (0.3s) で開始
+              link.prev.state = 'fade-out';
+              link.prev.fadeStartT = now;
+              link.prev.linkedFadeOutDur = VC_LINK_SHRINK_SEC;
+              link.prev.linkedDespawnPending = false;
+              if (typeof log === 'function') log('[video-cube-link] apex → shrink + prev fade-out (0.3s)', 'ok');
+            }
+          }
+          // 縮小進行度計算 (0=A→B 全長、1=B 点に収束)
+          let shrinkT = 0;
+          if (link.state === 'shrinking') {
+            shrinkT = Math.min(1, (now - link.shrinkStartT) / VC_LINK_SHRINK_SEC);
+            if (shrinkT >= 1) {
+              _linkMesh.visible = false;
+              _videoCubeLink = null;
+            }
+          }
+          if (_videoCubeLink) {
+            // 有効 A 点 = B + (A - B) * (1 - shrinkT)
+            const effShrinkFactor = 1 - shrinkT;
+            const effAX = bx + (ax - bx) * effShrinkFactor;
+            const effAY = by + (ay - by) * effShrinkFactor;
+            const effAZ = bz + (az - bz) * effShrinkFactor;
+            const dx = bx - effAX, dy = by - effAY, dz = bz - effAZ;
+            const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (length > 0.01) {
+              _linkMesh.visible = true;
+              _linkMesh.position.set((effAX + bx) * 0.5, (effAY + by) * 0.5, (effAZ + bz) * 0.5);
+              _linkMesh.scale.set(length, 1, 1);
+              _linkTmpDir.set(dx, dy, dz).normalize();
+              _linkMesh.quaternion.setFromUnitVectors(_linkXAxis, _linkTmpDir);
+            } else {
+              _linkMesh.visible = false;
+            }
+          }
+        }
       }
     }
     window.__videoCubeTick = _videoCubeTick;
