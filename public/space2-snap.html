@@ -170,6 +170,22 @@
     <h2 style="margin-top:12px;">検証トグル</h2>
     <div id="effect-list"></div>
   </div>
+  <!-- STYLE タブ内容 (STYLE face-tab がアクティブ時のみ表示) — 床面透過度、色等 -->
+  <div id="style-panel" style="display:none; flex:1; padding:20px; overflow:auto; background:var(--panel); color:var(--fg);">
+    <h2 style="margin:0 0 12px 0; font-size:14px; color:var(--accent);">STYLE — 外観調整</h2>
+    <details open style="margin-bottom:14px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">床面</summary>
+      <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
+        <label>透過度 (%)</label>
+        <input id="style-floor-opacity" type="range" min="0" max="100" value="100" style="width:100%;">
+        <span id="style-floor-opacity-val" style="font-family:monospace; color:var(--muted);">100</span>
+      </div>
+    </details>
+    <details style="border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">色 (将来拡張)</summary>
+      <div style="margin-top:10px; font-size:11px; color:var(--muted);">色コントロールは未実装 — スライダー追加予定</div>
+    </details>
+  </div>
   <!-- 情報空間360 タブ内容 (INFO360 face-tab がアクティブ時のみ表示) -->
   <div id="info360-panel" style="display:none; flex:1; padding:20px; overflow:auto; background:var(--panel); color:var(--fg);">
     <h2 style="margin:0 0 12px 0; font-size:14px; color:var(--accent);">INFORMATION SPACE / 360 — 設定</h2>

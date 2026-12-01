@@ -440,17 +440,32 @@
       _applyInfo360Visibility();
     });
     tabs.appendChild(i360Btn);
+    // STYLE タブ (床面透過度 + 将来の色調整)
+    const styleBtn = document.createElement('button');
+    styleBtn.className = 'face-tab' + (activeFaceLabel === 'STYLE' ? ' active' : '');
+    styleBtn.textContent = 'STYLE';
+    styleBtn.title = '外観 (透過度 / 色)';
+    styleBtn.style.minWidth = '60px';
+    styleBtn.addEventListener('click', () => {
+      activeFaceLabel = 'STYLE';
+      renderFaceTabs();
+      _applyInfo360Visibility();
+    });
+    tabs.appendChild(styleBtn);
   }
-  // INFO360 タブ時は SVG/sidebar を隠し info360-panel を表示
+  // INFO360 / STYLE タブ時は SVG/sidebar を隠し 該当 panel を表示
   function _applyInfo360Visibility() {
     const svgWrap = document.getElementById('canvas-wrap');
     const sidebar = document.getElementById('sidebar');
     const i360Panel = document.getElementById('info360-panel');
+    const stylePanel = document.getElementById('style-panel');
     const isInfo360 = (activeFaceLabel === 'INFO360');
-    if (svgWrap) svgWrap.style.display = isInfo360 ? 'none' : '';
-    if (sidebar) sidebar.style.display = isInfo360 ? 'none' : '';
-    if (i360Panel) i360Panel.style.display = isInfo360 ? 'flex' : 'none';
-    if (i360Panel) i360Panel.style.flexDirection = isInfo360 ? 'column' : '';
+    const isStyle = (activeFaceLabel === 'STYLE');
+    const isOther = isInfo360 || isStyle;
+    if (svgWrap) svgWrap.style.display = isOther ? 'none' : '';
+    if (sidebar) sidebar.style.display = isOther ? 'none' : '';
+    if (i360Panel) { i360Panel.style.display = isInfo360 ? 'flex' : 'none'; i360Panel.style.flexDirection = isInfo360 ? 'column' : ''; }
+    if (stylePanel) { stylePanel.style.display = isStyle ? 'flex' : 'none'; stylePanel.style.flexDirection = isStyle ? 'column' : ''; }
   }
 
   // ===== ドラッグ移動 =====
@@ -889,6 +904,39 @@
     renderEffectToggles();
     initSocket();
     _initInfo360Panel();
+    _initStylePanel();
+  }
+
+  // ===== STYLE タブ バインド =====
+  function _initStylePanel() {
+    const cfg = { floorOpacity: 1.0 };
+    const sendCfg = () => {
+      if (window.__i360Socket && window.__i360Socket.connected) {
+        window.__i360Socket.emit('styleConfig', cfg);
+      }
+    };
+    const opEl = document.getElementById('style-floor-opacity');
+    const opVal = document.getElementById('style-floor-opacity-val');
+    if (opEl) {
+      opEl.addEventListener('input', () => {
+        const pct = Number(opEl.value);
+        cfg.floorOpacity = pct / 100;
+        if (opVal) opVal.textContent = String(pct);
+        sendCfg();
+      });
+    }
+    // サーバーから styleConfig 受信 → UI を同期
+    if (window.__i360Socket) {
+      window.__i360Socket.on('styleConfig', (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (typeof data.floorOpacity === 'number') {
+          const pct = Math.round(data.floorOpacity * 100);
+          cfg.floorOpacity = data.floorOpacity;
+          if (opEl) opEl.value = String(pct);
+          if (opVal) opVal.textContent = String(pct);
+        }
+      });
+    }
   }
 
   window.__panelInit = init;

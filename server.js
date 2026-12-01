@@ -158,6 +158,12 @@ const info360Config = {
   pattern: 'mix', idle: true, ratio: 70
 };
 
+// STYLE タブ 設定 (snap-panel から変更、全クライアント共有)
+//   floorOpacity: 0..1 床面の不透明度 (1=完全不透明)
+const styleConfig = {
+  floorOpacity: 1.0
+};
+
 io.on('connection', (socket) => {
   const color = randomColor();
   const me = {
@@ -214,6 +220,7 @@ io.on('connection', (socket) => {
   socket.emit('frameSeed', { seed: clientFrameSeed });
   // 効果15 情報空間360 設定値を接続直後に配信
   socket.emit('info360Config', info360Config);
+  socket.emit('styleConfig', styleConfig);
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
   if (sprayHistory.length > 0) {
     const CHUNK = 1000;
@@ -673,6 +680,16 @@ io.on('connection', (socket) => {
     if (typeof data.idle === 'boolean')   info360Config.idle    = data.idle;
     if (typeof data.ratio === 'number')   info360Config.ratio   = Math.max(0, Math.min(100, data.ratio));
     io.emit('info360Config', info360Config);
+  });
+
+  // STYLE タブ (snap-panel 専用) — floorOpacity / 将来の色設定等を broadcast
+  socket.on('styleConfig', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const sender = users.get(socket.id);
+    if (!sender) return;
+    if (sender.role !== 'master' && sender.role !== 'snap-panel') return;
+    if (typeof data.floorOpacity === 'number') styleConfig.floorOpacity = Math.max(0, Math.min(1, data.floorOpacity));
+    io.emit('styleConfig', styleConfig);
   });
 
   // snap パネルからの identify — role を 'snap-panel' に設定して effectState 送信権限を付与
