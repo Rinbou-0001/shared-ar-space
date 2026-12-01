@@ -380,6 +380,31 @@
         return;
       }
     }, true);
+    // コメント投稿 submit 捕捉 — watch / shorts の [data-comment] form を監視
+    //   youtube-ui-study/js/app.js:79 が本来の送信処理。capture-phase で先取りして INFO360 送信
+    doc.addEventListener('submit', (e) => {
+      try {
+        const f = e.target;
+        if (!f || !f.matches || !f.matches('[data-comment]')) return;
+        const input = f.elements && f.elements.comment;
+        const text = (input && input.value || '').trim();
+        if (!text) return;
+        const vid = f.getAttribute('data-comment') || '';
+        emitSiteAction({
+          action: 'info360-post',
+          payload: {
+            platform: 'YouTube',
+            text: text.slice(0, 280),
+            media: 'none',
+            name: 'YouTube User', handle: '@youtube',
+            postId: 'cm-' + vid + '-' + Date.now(),
+            likes: 0, replies: 0, reposts: 0,
+            topic: 'コメント'
+          }
+        });
+        log('comment-submit "' + text.slice(0, 20) + '" → info360');
+      } catch (err) { log('comment submit err: ' + err.message); }
+    }, true);
     // 検索フォーム submit (v3: #searchForm + #globalSearch)
     const searchForm = doc.querySelector('#searchForm');
     if (searchForm) {

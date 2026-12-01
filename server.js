@@ -113,7 +113,7 @@ let moveConfig = { sensitivity: 10 };
 // 効果2 (camera のスプレー缶 UI モード) はデフォルト ON 恒常化
 // 初期状態 (案 X): Shibuya skydome + content は常時表示 (baseline)、効果6 (Shibuya タイル) は OFF
 //   効果5 (Google) / 効果13 (default 室内) は明示的 ON 時のみ表示
-let effectState = { 1: true, 2: true, 3: false, 4: true, 5: false, 6: false, 7: false, 13: false, 14: false, 15: false };
+let effectState = { 1: true, 2: true, 3: false, 4: false, 5: false, 6: false, 7: false, 13: false, 14: false, 15: false };
 // 窓枠グリッド自動生成用 seed: 接続時ごとに新規生成 (案 S-2、クライアント別固有窓)
 
 // space3 スプレー履歴 (dome 上の全打点)。新規接続時に sprayBatch で送信して同期。
