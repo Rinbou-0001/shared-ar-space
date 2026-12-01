@@ -1870,6 +1870,8 @@
         roughness: 1.0,
         metalness: 0.0,
         side: THREE.DoubleSide,
+        transparent: true,    // STYLE タブ opacity 制御用
+        opacity: 1.0,
         // fog: true はデフォルト有効 — 遠方は scene.fog の白に自動フェード
       })
     );
@@ -1878,6 +1880,14 @@
     floor.name = 'floor';
     floor.receiveShadow = true;   // effect4 shadow 対応
     scene.add(floor);
+    // STYLE タブ (snap-panel) から送られる styleConfig を反映
+    window.__setFloorOpacity = function(v) {
+      const opacity = Math.max(0, Math.min(1, Number(v)));
+      floor.material.opacity = opacity;
+      floor.material.depthWrite = (opacity >= 0.999);  // 不透明時のみ depthWrite
+      floor.material.needsUpdate = true;
+      if (typeof log === 'function') log('[style] floor opacity = ' + opacity.toFixed(2), 'ok');
+    };
 
     // ===== 床面グリッド (Plan B: scene.fog ベースのカメラ距離フェード) =====
     //   ・scene.fog (linear Fog, near=20, far=150) で遠方が fog 色に溶け込む
@@ -9259,6 +9269,15 @@
       // 効果15 情報空間360 設定共有: 接続直後 + 変更時に受信
       socket.on('info360Config', (data) => {
         if (typeof window.__info360OnConfig === 'function') window.__info360OnConfig(data);
+      });
+
+      // STYLE タブ (snap-panel) から送られる styleConfig を反映
+      //   { floorOpacity: 0..1 } 形式。将来色制御等を追加予定
+      socket.on('styleConfig', (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (typeof data.floorOpacity === 'number' && typeof window.__setFloorOpacity === 'function') {
+          window.__setFloorOpacity(data.floorOpacity);
+        }
       });
 
       // 窓枠グリッド自動生成 seed 受信 (入室時 1 回、全ロール共通)
