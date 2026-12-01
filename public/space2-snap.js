@@ -54,6 +54,7 @@
     { n: 14, label: '効果14 (昼光照明)' },
     { n: 15, label: '効果15 (情報空間360)' },
     { n: 16, label: '効果16 (固定立方体)' },
+    { n: 17, label: '効果17 (動画立方体)' },
   ];
   const effectStates = {};   // id → { entryTag, display:{width,height}, customTags:[], snapFace, pos:{x,y,z} }
   let activeFaceLabel = 'A';

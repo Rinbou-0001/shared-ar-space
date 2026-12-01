@@ -2266,8 +2266,37 @@
     const _linkTmpDir = new THREE.Vector3();
     const _linkXAxis = new THREE.Vector3(1, 0, 0);
 
+    // 効果17: 動画立方体 ON/OFF — ON 時はスポーンをスキップ + 全 active を fade-out 開始 + リンク非表示
+    window.__setEffect17 = function(on) {
+      if (!on) {
+        if (typeof log === 'function') log('[effect17] video-cube ON (visible)', 'ok');
+        return;
+      }
+      // ON: 全 active cube を即時 fade-out、リンク非表示
+      const now = performance.now() / 1000;
+      let cnt = 0;
+      for (const c of _videoCubes) {
+        if (c.state === 'fade-in' || c.state === 'active') {
+          c.state = 'fade-out';
+          c.fadeStartT = now;
+          c.linkedFadeOutDur = null;   // 通常の VC_FADE_OUT_SEC 使用
+          cnt++;
+        }
+      }
+      if (_videoCubeLink) {
+        _linkMesh.visible = false;
+        _videoCubeLink = null;
+      }
+      if (typeof log === 'function') log('[effect17] video-cube OFF (fade-out ' + cnt + ' cubes, link cleared)', 'ok');
+    };
+
     window.__videoCubeSpawn = function(data, colorHex) {
       if (!data || typeof data.target !== 'string') return;
+      // 効果17 ON 中はスポーンをスキップ (Q1=b)
+      if (window.__effect && window.__effect[17]) {
+        if (typeof log === 'function') log('[video-cube] spawn skipped (effect17 ON) vid=' + data.target.slice(0,8), 'warn');
+        return;
+      }
       const vid = data.target;
       const posX = (typeof data.posX === 'number') ? data.posX : 0;
       const posZ = (typeof data.posZ === 'number') ? data.posZ : 0;
@@ -9317,9 +9346,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -9462,6 +9491,13 @@
             window.__setEffect16(on);
           }
           log('固定立方体 ' + (on ? 'ON' : 'OFF') + ' (effect16)', 'ok');
+        }
+        if (n === 17) {
+          // 効果17: 動画立方体 — ON=全 active を fade-out + スポーン停止 + リンク非表示
+          if (typeof window.__setEffect17 === 'function') {
+            window.__setEffect17(on);
+          }
+          log('動画立方体 ' + (on ? 'OFF (fade-out)' : 'ON (spawn 復活)') + ' (effect17)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -11572,8 +11608,8 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false };
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {
