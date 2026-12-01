@@ -910,7 +910,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0 };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);
@@ -926,6 +926,15 @@
         sendCfg();
       });
     }
+    const pauseEl = document.getElementById('style-fixed-cube-paused');
+    const pauseVal = document.getElementById('style-fixed-cube-paused-val');
+    if (pauseEl) {
+      pauseEl.addEventListener('change', () => {
+        cfg.fixedCubePaused = pauseEl.checked;
+        if (pauseVal) pauseVal.textContent = pauseEl.checked ? 'ON' : 'OFF';
+        sendCfg();
+      });
+    }
     // サーバーから styleConfig 受信 → UI を同期
     if (window.__i360Socket) {
       window.__i360Socket.on('styleConfig', (data) => {
@@ -935,6 +944,11 @@
           cfg.floorOpacity = data.floorOpacity;
           if (opEl) opEl.value = String(pct);
           if (opVal) opVal.textContent = String(pct);
+        }
+        if (typeof data.fixedCubePaused === 'boolean') {
+          cfg.fixedCubePaused = data.fixedCubePaused;
+          if (pauseEl) pauseEl.checked = data.fixedCubePaused;
+          if (pauseVal) pauseVal.textContent = data.fixedCubePaused ? 'ON' : 'OFF';
         }
       });
     }

@@ -161,7 +161,8 @@ const info360Config = {
 // STYLE タブ 設定 (snap-panel から変更、全クライアント共有)
 //   floorOpacity: 0..1 床面の不透明度 (1=完全不透明)
 const styleConfig = {
-  floorOpacity: 1.0
+  floorOpacity: 1.0,
+  fixedCubePaused: false
 };
 
 io.on('connection', (socket) => {
@@ -689,6 +690,7 @@ io.on('connection', (socket) => {
     if (!sender) return;
     if (sender.role !== 'master' && sender.role !== 'snap-panel') return;
     if (typeof data.floorOpacity === 'number') styleConfig.floorOpacity = Math.max(0, Math.min(1, data.floorOpacity));
+    if (typeof data.fixedCubePaused === 'boolean') styleConfig.fixedCubePaused = data.fixedCubePaused;
     io.emit('styleConfig', styleConfig);
   });
 

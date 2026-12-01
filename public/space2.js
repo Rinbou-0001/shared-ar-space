@@ -2179,8 +2179,11 @@
     if (typeof log === 'function') log('[bandwave] attached to fixed-cube @(' + CUBE_CX + ',0,' + CUBE_CZ + ') base=3m', 'ok');
 
     // 毎フレーム tick (updaters に後で push): scale.y + position.y + BandWave 連動
+    //   _fixedCubePaused=true の時は現在の scale/position を保持して高さアニメ停止
+    let _fixedCubePaused = false;
     function _fixedCubeTick() {
       if (!_fixedCubeMesh) return;
+      if (_fixedCubePaused) return;
       const t = (performance.now() / 1000) % (CUBE_HALF_PERIOD * 2);  // 0..4s
       const phase = t < CUBE_HALF_PERIOD
         ? (t / CUBE_HALF_PERIOD)                     // 拡大 phase 0..1
@@ -2193,6 +2196,11 @@
       _cubeWave.group.scale.y = h / CUBE_SIZE;
     }
     window.__fixedCubeTick = _fixedCubeTick;
+    // STYLE タブから操作: 固定立方体の高さアニメを停止/再開
+    window.__setFixedCubePaused = function(on) {
+      _fixedCubePaused = !!on;
+      if (typeof log === 'function') log('[style] fixed-cube anim ' + (on ? 'PAUSED' : 'RUNNING'), 'ok');
+    };
     // BandWave の時刻進行を updater に別途登録 (updaters 側で clock.getDelta() が使える)
     window.__cubeWaveUpdate = function(dt) { _cubeWave.update(dt); };
 
@@ -9301,11 +9309,14 @@
       });
 
       // STYLE タブ (snap-panel) から送られる styleConfig を反映
-      //   { floorOpacity: 0..1 } 形式。将来色制御等を追加予定
+      //   { floorOpacity: 0..1, fixedCubePaused: bool } 形式。将来色制御等を追加予定
       socket.on('styleConfig', (data) => {
         if (!data || typeof data !== 'object') return;
         if (typeof data.floorOpacity === 'number' && typeof window.__setFloorOpacity === 'function') {
           window.__setFloorOpacity(data.floorOpacity);
+        }
+        if (typeof data.fixedCubePaused === 'boolean' && typeof window.__setFixedCubePaused === 'function') {
+          window.__setFixedCubePaused(data.fixedCubePaused);
         }
       });
 
