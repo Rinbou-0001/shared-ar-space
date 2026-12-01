@@ -154,8 +154,8 @@ function orbitSpeedsBroadcastObj() {
 
 // 効果15 情報空間360 設定 (全クライアント共有、master/snap-panel から変更)
 const info360Config = {
-  rate: 14, size: 100, speed: 100, limit: 500, life: 5, fade: 1,
-  pattern: 'mix', idle: true, ratio: 30
+  rate: 28, size: 150, speed: 100, limit: 500, life: 5, fade: 1,
+  pattern: 'mix', idle: true, ratio: 70
 };
 
 io.on('connection', (socket) => {

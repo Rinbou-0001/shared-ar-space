@@ -791,7 +791,7 @@
 
   // ===== 情報空間360 (INFO360 タブ) バインド =====
   function _initInfo360Panel() {
-    const cfg = { rate: 14, size: 100, speed: 100, limit: 500, life: 5, fade: 1, pattern: 'mix', idle: true, ratio: 30 };
+    const cfg = { rate: 28, size: 150, speed: 100, limit: 500, life: 5, fade: 1, pattern: 'mix', idle: true, ratio: 70 };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('info360Config', cfg);

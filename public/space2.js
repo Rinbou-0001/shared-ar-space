@@ -1285,7 +1285,7 @@
     //   ・効果 15 ON 時のみ active、OFF で全 sprite クリア
     const _info360 = {
       enabled: false,
-      config: { rate: 14, size: 100, speed: 100, limit: 500, life: 5, fade: 1, pattern: 'mix', idle: true, ratio: 30 },
+      config: { rate: 28, size: 150, speed: 100, limit: 500, life: 5, fade: 1, pattern: 'mix', idle: true, ratio: 70 },
       scene: null, geo: null, mats: [], liveMap: new Map(), liveOrder: [],
       objects: [], credit: 0,
       lastYaw: 0, lastPitch: 0, trail: 0,
