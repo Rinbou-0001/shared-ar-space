@@ -620,6 +620,8 @@ io.on('connection', (socket) => {
     'channel-subscribe', 'channel-like',
     // /space2/x 専用アクション (将来拡張用、現状は minimum 実装)
     'post-select', 'post-like', 'repost', 'follow', 'media-view', 'trend-select', 'profile-view',
+    // /space2/x ボタン別タップ (like / repost / follow) — radial wave 他クライアント発火用
+    'x-like', 'x-repost', 'x-follow',
     // 効果15 情報空間360 ライブ投稿 (post 内容は data.payload に JSON)
     'info360-post'
   ]);
