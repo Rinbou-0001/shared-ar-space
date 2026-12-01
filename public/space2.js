@@ -1330,6 +1330,186 @@
       if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace;
       return t;
     }
+    // ===== 抽象アートワーク (10 種類) — _info360Social の media 部分 or 独立テクスチャに使用 =====
+    //   原作 InformationSpace360-Live.html の art() を移植
+    //   g.save / translate / scale で指定矩形にスケール描画 (clip 内)
+    function _info360Art(g, x, y, w, h, i) {
+      g.save(); g.translate(x, y); g.scale(w / 384, h / 240);
+      g.beginPath(); g.rect(0, 0, 384, 240); g.clip();
+      const P = _info360.palette;
+      const R = (x, y, w, h, c) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
+      const C = (x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); };
+      const Poly = (pts, c) => {
+        g.fillStyle = c; g.beginPath();
+        pts.forEach(([x, y], j) => j ? g.lineTo(x, y) : g.moveTo(x, y));
+        g.closePath(); g.fill();
+      };
+      switch (i % 10) {
+        case 0: {
+          const gr = g.createLinearGradient(0, 0, 0, 240);
+          gr.addColorStop(0, '#483A91'); gr.addColorStop(1, '#D95745');
+          R(0, 0, 384, 240, gr);
+          C(245, 151, 48, '#E5C33D');
+          R(0, 170, 384, 70, '#483A91');
+          for (let j = 0; j < 6; j++) R(215 - j * 12, 180 + j * 10, 60 + j * 24, 2, '#D66A91');
+          break;
+        }
+        case 1: {
+          const gr = g.createLinearGradient(0, 0, 0, 240);
+          gr.addColorStop(0, '#0257CF'); gr.addColorStop(1, '#76A8CF');
+          R(0, 0, 384, 240, gr);
+          for (let j = 0; j < 22; j++) {
+            g.fillStyle = '#ffffff66'; g.beginPath();
+            g.ellipse(_info360Rand(0, 384), _info360Rand(0, 240), _info360Rand(20, 65), _info360Rand(8, 24), 0, 0, 7);
+            g.fill();
+          }
+          break;
+        }
+        case 2:
+          R(0, 0, 384, 240, '#D66A91'); C(292, 58, 32, '#E5C33D');
+          Poly([[0, 191], [96, 54], [185, 184], [255, 93], [384, 181], [384, 240], [0, 240]], '#6550B0');
+          Poly([[0, 211], [65, 161], [141, 195], [233, 154], [384, 203], [384, 240], [0, 240]], '#0257CF');
+          break;
+        case 3:
+          R(0, 0, 384, 240, '#83C4D5'); R(0, 91, 384, 149, '#0257CF');
+          for (let j = 0; j < 9; j++) {
+            g.beginPath(); g.moveTo(0, 100 + j * 18);
+            g.quadraticCurveTo(95, 78 + j * 18, 192, 100 + j * 18);
+            g.quadraticCurveTo(290, 122 + j * 18, 384, 100 + j * 18);
+            g.strokeStyle = '#76A8CF'; g.stroke();
+          }
+          Poly([[0, 210], [90, 184], [172, 204], [280, 190], [384, 180], [384, 240], [0, 240]], '#E5C33D');
+          break;
+        case 4:
+          R(0, 0, 384, 240, '#E5C33D'); C(300, 60, 39, '#F93B28');
+          for (let j = 0; j < 12; j++) {
+            const y2 = _info360Rand(55, 170);
+            R(j * 34, y2, 30, 240 - y2, j % 2 ? '#0257CF' : '#483A91');
+            for (let k = y2 + 12; k < 240; k += 20) R(j * 34 + 6, k, 18, 3, '#76A8CF');
+          }
+          break;
+        case 5:
+          R(0, 0, 384, 240, '#83C4D5'); R(0, 190, 384, 50, '#438DC5');
+          Poly([[83, 52], [228, 18], [310, 64], [162, 102]], '#DB8272');
+          Poly([[83, 52], [162, 102], [162, 218], [83, 166]], '#C72F26');
+          Poly([[162, 102], [310, 64], [310, 180], [162, 218]], '#F93B28');
+          for (let j = 0; j < 4; j++) for (let k = 0; k < 3; k++) R(176 + j * 31, 113 - j * 8 + k * 30, 20, 18, '#286DB8');
+          break;
+        case 6:
+          R(0, 0, 384, 240, '#D9A52B'); R(137, 25, 101, 105, '#F93B28');
+          Poly([[149, 130], [251, 130], [278, 153], [170, 153]], '#DB8272');
+          R(170, 153, 108, 12, '#C72F26');
+          R(170, 165, 8, 48, '#483A91'); R(268, 165, 8, 48, '#483A91');
+          break;
+        case 7:
+          R(0, 0, 384, 240, '#D66A91'); R(102, 42, 180, 151, '#286DB8');
+          R(113, 53, 158, 129, '#29303B'); R(125, 66, 134, 101, '#76A8CF');
+          C(208, 104, 21, '#E5C33D');
+          Poly([[125, 151], [165, 91], [207, 151], [232, 120], [259, 151], [259, 167], [125, 167]], '#6550B0');
+          R(179, 193, 26, 17, '#286DB8'); R(152, 210, 80, 8, '#286DB8');
+          break;
+        case 8:
+          R(0, 0, 384, 240, '#438DC5');
+          for (let j = 0; j < 5; j++) {
+            g.save(); g.translate(192, 150); g.rotate((j - 2) * 0.45);
+            g.fillStyle = j % 2 ? '#36996D' : '#60AF83';
+            g.beginPath(); g.ellipse(0, -65, 18, 49, 0, 0, 7); g.fill();
+            g.restore();
+          }
+          Poly([[146, 149], [238, 149], [225, 207], [159, 207]], '#F93B28');
+          break;
+        default:
+          R(0, 0, 384, 240, '#483A91'); C(194, 112, 78, '#D74778');
+          g.strokeStyle = '#D9A52B'; g.lineWidth = 9;
+          g.beginPath(); g.ellipse(194, 115, 143, 25, -0.31, 0, 7); g.stroke();
+      }
+      g.restore();
+    }
+    // ===== SNS 投稿風テクスチャ (12 フォーマット × 8 インスタンス = 96 枚) =====
+    //   原作 InformationSpace360-Live.html の social() を移植
+    //   formats: [platform, type, width, height, mediaFlag] mediaFlag: 0=なし, 1=静止, 2=動画
+    const _info360Formats = [
+      ['IG', 'PHOTO',    384, 490, 1],
+      ['IG', 'CAROUSEL', 384, 500, 1],
+      ['IG', 'VIDEO',    384, 490, 2],
+      ['YT', 'COMMENT',  512, 112, 0],
+      ['YT', 'LONG',     512, 145, 0],
+      ['YT', 'VIDEO',    384, 300, 2],
+      ['YT', 'POST',     384, 365, 1],
+      ['X',  'TEXT',     512, 130, 0],
+      ['X',  'PHOTO',    512, 360, 1],
+      ['X',  'MULTI',    512, 360, 1],
+      ['X',  'VIDEO',    512, 360, 2],
+      ['AD', 'BANNER',   384, 190, 1],
+    ];
+    function _info360Social(f, i) {
+      const [p, n, w, h, m] = f;
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const g = c.getContext('2d');
+      const P = _info360.palette;
+      const R = (x, y, w, h, col) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+      const txt = (v, x, y, size, col, bold, maxW) => {
+        g.font = (bold ? 'bold ' : '') + (size || 15) + 'px sans-serif';
+        g.fillStyle = col || '#18212a';
+        g.fillText(v, x, y, maxW != null ? maxW : (w - x - 8));
+      };
+      const circle = (x, y, r, col) => { g.fillStyle = col; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); };
+      R(0, 0, w, h, '#fff');
+      const x = (p === 'X' || p === 'YT') ? 55 : 10;
+      const body = _info360Pick(['ある日の風景。','情報の断片を観測する。','色彩と空間の記録。','この映像の世界観が好き。','A new dimension.']);
+      function media(x, y, w, h) {
+        _info360Art(g, x, y, w, h, i);
+        if (m === 2) {
+          circle(x + w / 2, y + h / 2, 22, '#161820bb');
+          g.fillStyle = 'white'; g.beginPath();
+          g.moveTo(x + w / 2 - 7, y + h / 2 - 11);
+          g.lineTo(x + w / 2 + 12, y + h / 2);
+          g.lineTo(x + w / 2 - 7, y + h / 2 + 11); g.fill();
+          R(x + w - 48, y + h - 25, 43, 20, '#161820');
+          txt('0:36', x + w - 43, y + h - 10, 13, 'white');
+        }
+      }
+      if (p === 'AD') {
+        media(190, 0, 194, h);
+        txt('ADVERTISEMENT', 12, 22, 11);
+        txt('DIGITAL', 12, 70, 29, '#0257CF', true);
+        txt('WORLD',   12, 104, 29, '#F93B28', true);
+        R(12, 130, 150, 32, '#0257CF');
+        txt('EXPLORE MORE', 20, 151, 14, 'white');
+      } else if (p === 'IG') {
+        circle(24, 24, 15, _info360Pick(P));
+        txt('archive_' + i, 46, 22, 16, '#18212a', true);
+        txt('Digital Space', 46, 39, 12);
+        txt('•••', w - 36, 24);
+        media(0, 49, w, h - 145);
+        if (n === 'CAROUSEL') for (let j = 0; j < 4; j++) circle(w / 2 - 12 + j * 8, h - 88, 3, j ? '#aaa' : '#0257CF');
+        txt('♡   ◯   ↗                          ♧', 12, h - 63, 24);
+        txt('いいね！ ' + (284 + i) + '件', 12, h - 36, 15, '#18212a', true);
+        txt(body, 12, h - 14, 15);
+      } else if (p === 'YT' && n === 'VIDEO') {
+        media(0, 0, w, 216);
+        circle(23, 242, 16, _info360Pick(P));
+        txt('Digital Landscape / ' + i, 48, 239, 17, '#18212a', true);
+        txt('Visual Laboratory · 12万回視聴', 48, 260, 13, '#536471');
+      } else {
+        circle(25, 27, 18, _info360Pick(P));
+        txt(p === 'X' ? 'Spatial Archive  @archive_' + i : '@observer_' + i, x, 24, 15, '#18212a', true);
+        txt('•••', w - 35, 22);
+        txt(body, x, 49, 17);
+        if (n === 'LONG') txt('何度見ても新しい発見がある。', x, 73, 16);
+        if (m) {
+          if (n === 'MULTI') {
+            const mw = (w - x - 12) / 2, mh = (h - 106) / 2;
+            for (let j = 0; j < 4; j++) _info360Art(g, x + j % 2 * (mw + 2), 66 + Math.floor(j / 2) * (mh + 2), mw, mh, i + j);
+          } else media(x, 66, w - x - 10, h - 105);
+        }
+        txt(p === 'X' ? '◯ 12       ⇄ 181       ♡ 842       ▥ 6.5万       ♧' : '♧ 57       ♧       返信', x, h - 13, 16, '#536471');
+      }
+      const t = new THREE.CanvasTexture(c);
+      if (THREE.SRGBColorSpace) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    }
     function _info360LiveTexture(d) {
       // ライブ投稿テクスチャ: platform/text/handle/likes/replies/reposts を反映した投稿風 canvas
       const c = document.createElement('canvas');
@@ -1389,11 +1569,19 @@
       _info360.scene.visible = false;
       scene.add(_info360.scene);
       _info360.geo = new THREE.PlaneGeometry(1, 1);
-      for (let i = 0; i < 128; i++) {
+      // 基本テクスチャ (システムメッセージ風) × 32 枚
+      for (let i = 0; i < 32; i++) {
         const t = _info360Texture(i);
         _info360.mats.push(new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
       }
-      if (typeof log === 'function') log('[info360] initialized (128 textures)', 'ok');
+      // SNS 投稿風テクスチャ 12 フォーマット × 8 インスタンス = 96 枚
+      for (let j = 0; j < _info360Formats.length; j++) {
+        for (let i = 0; i < 8; i++) {
+          const t = _info360Social(_info360Formats[j], j * 8 + i);
+          _info360.mats.push(new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
+        }
+      }
+      if (typeof log === 'function') log('[info360] initialized (' + _info360.mats.length + ' textures: 32 basic + 96 social)', 'ok');
     }
     function _info360Spawn(now, forcedMat) {
       if (!_info360.enabled) return;
