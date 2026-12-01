@@ -108,7 +108,7 @@
     );
     // 全ロール共通: 入室座標 (0, 1.5, 0)、初期回転 Yaw=-130°, Pitch=0, Roll=0
     const SPAWN_POS = { x: 0, y: 1.5, z: 0 };
-    const INIT_YAW = -130 * Math.PI / 180;   // -130°
+    const INIT_YAW = -135 * Math.PI / 180;   // -135°
     const INIT_PITCH = 0;
     const INIT_ROLL = 0;
     camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
