@@ -1389,11 +1389,11 @@
       _info360.scene.visible = false;
       scene.add(_info360.scene);
       _info360.geo = new THREE.PlaneGeometry(1, 1);
-      for (let i = 0; i < 32; i++) {
+      for (let i = 0; i < 128; i++) {
         const t = _info360Texture(i);
         _info360.mats.push(new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide, transparent: true, depthWrite: false }));
       }
-      if (typeof log === 'function') log('[info360] initialized (32 textures)', 'ok');
+      if (typeof log === 'function') log('[info360] initialized (128 textures)', 'ok');
     }
     function _info360Spawn(now, forcedMat) {
       if (!_info360.enabled) return;
