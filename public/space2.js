@@ -2063,6 +2063,83 @@
       };
     }
 
+    // ===== 立方体中心 波紋 (Ripple Ring) =====
+    //   床面に水平な 30m 四方 PlaneGeometry + ShaderMaterial
+    //   セル状 (floor(vLocal) + 0.5) で 2 秒ごとに新しい波紋が自動発生、最大 4 本同時進行
+    //   色は BandWave の uColor から毎フレーム同期 (独立 uColor uniform 保持)
+    //   仕様: Q1=a(15m), Q2=a(5m/s, 0.5m), Q3=c(セル), Q4=a(BandWave 同期), Q5=a(2s)
+    function _createRippleRing(opts) {
+      const o = opts || {};
+      const maxRadius = (typeof o.maxRadius === 'number') ? o.maxRadius : 15.0;
+      const speed     = (typeof o.speed === 'number')     ? o.speed     : 5.0;
+      const width     = (typeof o.width === 'number')     ? o.width     : 0.5;
+      const interval  = (typeof o.interval === 'number')  ? o.interval  : 2.0;
+      const bandMat   = o.bandMat || null;    // BandWave 材質 (色同期用、省略時は固定色)
+      const defColor  = (typeof o.color === 'number') ? o.color : 0x9c9c16;
+      const size = maxRadius * 2 + 2;         // 床面サイズ (余裕含めて 32m 四方)
+      const geom = new THREE.PlaneGeometry(size, size);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uTime:      { value: 0 },
+          uColor:     { value: new THREE.Color(defColor) },
+          uSpeed:     { value: speed },
+          uWidth:     { value: width },
+          uInterval:  { value: interval },
+          uMaxRadius: { value: maxRadius },
+        },
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        vertexShader: [
+          'varying vec2 vLocal;',
+          'void main() {',
+          '  vLocal = position.xy;',             // Plane は XY 平面、rotate 前のローカル座標
+          '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+          '}',
+        ].join('\n'),
+        fragmentShader: [
+          'uniform float uTime;',
+          'uniform vec3  uColor;',
+          'uniform float uSpeed;',
+          'uniform float uWidth;',
+          'uniform float uInterval;',
+          'uniform float uMaxRadius;',
+          'varying vec2 vLocal;',
+          'void main() {',
+          '  vec2 cellCenter = floor(vLocal) + vec2(0.5);',   // セル中心へ量子化 (1m グリッド)
+          '  float dist = length(cellCenter);',
+          '  float best = 0.0;',
+          '  float now = uTime;',
+          // 4 本の波紋を同時追跡 (uInterval ごとに新規発生)
+          '  for (int i = 0; i < 4; i++) {',
+          '    float birth = floor(now / uInterval) * uInterval - float(i) * uInterval;',
+          '    float age = now - birth;',
+          '    if (age < 0.0) continue;',
+          '    float r = age * uSpeed;',
+          '    if (r > uMaxRadius) continue;',
+          '    float ring = smoothstep(uWidth, 0.0, abs(dist - r));',
+          '    float fade = 1.0 - r / uMaxRadius;',
+          '    best = max(best, ring * fade);',
+          '  }',
+          '  if (best < 0.03) discard;',
+          '  gl_FragColor = vec4(uColor, best);',
+          '}',
+        ].join('\n'),
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.rotation.x = -Math.PI / 2;           // Plane を床面に寝かせる
+      mesh.renderOrder = 11;                    // BandWave (10) より後
+      mesh.name = 'ripple-ring';
+      function update(dt) {
+        mat.uniforms.uTime.value += dt;
+        // BandWave 色と同期 (bandMat 指定時のみ)
+        if (bandMat && bandMat.uniforms && bandMat.uniforms.uColor) {
+          mat.uniforms.uColor.value.copy(bandMat.uniforms.uColor.value);
+        }
+      }
+      return { mesh: mesh, material: mat, update: update };
+    }
+
     // 固定立方体 (3×3×3 base) に BandWave を貼る
     //   ・width=3, depth=3, height=3 (m 単位) で生成 → 立方体と同サイズ
     //   ・scene 直下に配置、tick で scale.y + position を立方体に合わせる
@@ -2073,11 +2150,21 @@
     _cubeWave.mesh.renderOrder = 10;                      // 立方体 mesh より後に描画
     _cubeWave.group.visible = false;                      // 効果16 で表示 (default は非表示)
     scene.add(_cubeWave.group);
-    // 効果16 トグル: 固定立方体 + BandWave の表示切替
+    // 固定立方体中心の波紋 (ripple) — BandWave と同色、2 秒ごとに新規発生、15m 最大
+    const _cubeRipple = _createRippleRing({ bandMat: _cubeWave.material, color: 0x9c9c16 });
+    _cubeRipple.mesh.position.set(CUBE_CX, 0.02, CUBE_CZ);  // 床面やや上
+    _cubeRipple.mesh.visible = false;                        // 効果16 ON 時のみ表示
+    scene.add(_cubeRipple.mesh);
+    // 効果16 トグル: 固定立方体 + BandWave + 波紋 の表示切替
     window.__setEffect16 = function(on) {
       if (_fixedCubeMesh) _fixedCubeMesh.visible = !!on;
       if (_cubeWave && _cubeWave.group) _cubeWave.group.visible = !!on;
+      if (_cubeRipple && _cubeRipple.mesh) _cubeRipple.mesh.visible = !!on;
       if (typeof log === 'function') log('[effect16] fixed-cube ' + (on ? 'ON' : 'OFF'), 'ok');
+    };
+    // 波紋アニメ更新 (updater 登録)
+    window.__cubeRippleUpdate = function(dt) {
+      if (_cubeRipple.mesh.visible) _cubeRipple.update(dt);
     };
     if (typeof log === 'function') log('[bandwave] attached to fixed-cube @(' + CUBE_CX + ',0,' + CUBE_CZ + ') base=3m', 'ok');
 
@@ -2129,8 +2216,13 @@
         wave.group.visible = false;
         wave.mesh.renderOrder = 10;
         scene.add(wave.group);
+        // 動画立方体中心の波紋 (ripple) — spawn 時に visible=true、despawn 時 false
+        const ripple = _createRippleRing({ bandMat: wave.material, color: 0x9c9c16 });
+        ripple.mesh.name = 'video-cube-ripple-' + i;
+        ripple.mesh.visible = false;
+        scene.add(ripple.mesh);
         _videoCubes.push({
-          mesh: mesh, wave: wave,
+          mesh: mesh, wave: wave, ripple: ripple,
           videoId: null,            // 割当中の videoId、null=free
           state: 'free',            // 'free' | 'fade-in' | 'active' | 'fade-out'
           posX: 0, posZ: 0,
@@ -2192,6 +2284,10 @@
       cube.wave.group.visible = true;
       cube.mesh.position.set(posX, 0, posZ);
       cube.wave.group.position.set(posX, 0, posZ);
+      if (cube.ripple && cube.ripple.mesh) {
+        cube.ripple.mesh.position.set(posX, 0.02, posZ);
+        cube.ripple.mesh.visible = true;
+      }
       // BandWave 色を radial wave と共通化 (引数 colorHex で指定、省略時はデフォルト黄緑維持)
       if (typeof colorHex === 'number' && cube.wave && cube.wave.material && cube.wave.material.uniforms.uColor) {
         cube.wave.material.uniforms.uColor.value.setHex(colorHex);
@@ -2279,6 +2375,7 @@
             c.videoId = null;
             c.mesh.visible = false;
             c.wave.group.visible = false;
+            if (c.ripple && c.ripple.mesh) c.ripple.mesh.visible = false;
             c.linkedFadeOutDur = null;
             c.linkedDespawnPending = false;
             continue;
@@ -2357,6 +2454,12 @@
       }
     }
     window.__videoCubeTick = _videoCubeTick;
+    // 動画立方体 ripple updater — visible な波紋のみ毎フレーム時刻 + 色同期
+    window.__videoCubeRippleUpdate = function(dt) {
+      for (const c of _videoCubes) {
+        if (c.ripple && c.ripple.mesh.visible) c.ripple.update(dt);
+      }
+    };
 
     // ===== Shibuya ラジアルウェーブ (案 X: 床面マテリアル方式 + Pulse 発火式) =====
     //   床面と同じ Y レベルの薄い平面 (100m × 100m) に 1 枚の ShaderMaterial を貼り、
@@ -9501,6 +9604,8 @@
     if (typeof window.__info360Tick === 'function') updaters.push(window.__info360Tick);
     // BandWave 時刻進行 (dt を渡して uTime を更新、updaters の各関数は (dt) を受け取る呼出に対応済)
     if (typeof window.__cubeWaveUpdate === 'function') updaters.push(window.__cubeWaveUpdate);
+    if (typeof window.__cubeRippleUpdate === 'function') updaters.push(window.__cubeRippleUpdate);
+    if (typeof window.__videoCubeRippleUpdate === 'function') updaters.push(window.__videoCubeRippleUpdate);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
     if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用
