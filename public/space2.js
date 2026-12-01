@@ -1976,6 +1976,7 @@
       cubeMesh.castShadow = true;
       scene.add(cubeMesh);
       _fixedCubeMesh = cubeMesh;
+      cubeMesh.visible = false;   // 効果16 で表示 (default は非表示)
       // 外周 border のみ: yellow 1px、EdgesGeometry (12 本、scale.y で自動伸縮)
       //   以前の内部 1m グリッドは廃止 (ユーザー指定: border のみ)
       const cubeEdges = new THREE.EdgesGeometry(cubeGeom, 1);
@@ -2070,7 +2071,14 @@
     _cubeWave.group.name = 'fixed-cube-bandwave';
     _cubeWave.group.position.set(CUBE_CX, 0, CUBE_CZ);   // 床面接地、tick で scale.y 更新
     _cubeWave.mesh.renderOrder = 10;                      // 立方体 mesh より後に描画
+    _cubeWave.group.visible = false;                      // 効果16 で表示 (default は非表示)
     scene.add(_cubeWave.group);
+    // 効果16 トグル: 固定立方体 + BandWave の表示切替
+    window.__setEffect16 = function(on) {
+      if (_fixedCubeMesh) _fixedCubeMesh.visible = !!on;
+      if (_cubeWave && _cubeWave.group) _cubeWave.group.visible = !!on;
+      if (typeof log === 'function') log('[effect16] fixed-cube ' + (on ? 'ON' : 'OFF'), 'ok');
+    };
     if (typeof log === 'function') log('[bandwave] attached to fixed-cube @(' + CUBE_CX + ',0,' + CUBE_CZ + ') base=3m', 'ok');
 
     // 毎フレーム tick (updaters に後で push): scale.y + position.y + BandWave 連動
@@ -9187,9 +9195,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -9325,6 +9333,13 @@
             window.__setEffect15(on);
           }
           log('情報空間360 ' + (on ? 'ON' : 'OFF') + ' (effect15)', 'ok');
+        }
+        if (n === 16) {
+          // 効果16: 固定立方体 (6.5, 0, 5.5) の 1-6m アニメ + BandWave 表示切替
+          if (typeof window.__setEffect16 === 'function') {
+            window.__setEffect16(on);
+          }
+          log('固定立方体 ' + (on ? 'ON' : 'OFF') + ' (effect16)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -11433,8 +11448,8 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false };
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {

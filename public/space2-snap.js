@@ -53,6 +53,7 @@
     { n: 13, label: '効果13 (default 室内)' },
     { n: 14, label: '効果14 (昼光照明)' },
     { n: 15, label: '効果15 (情報空間360)' },
+    { n: 16, label: '効果16 (固定立方体)' },
   ];
   const effectStates = {};   // id → { entryTag, display:{width,height}, customTags:[], snapFace, pos:{x,y,z} }
   let activeFaceLabel = 'A';
