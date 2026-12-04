@@ -2515,7 +2515,7 @@
     //         Q5=slider 50m / Q6=30 / Q7=slider 90° / Q8=a grid / Q9=a dark + 専用光源 / Q10=a 北極
     const _sphWorld = {
       active: false, mode: 0, blend: 0,     // mode: 0=first-person, 1=overview
-      R: 50, fov: 90,
+      R: 10, fov: 90,
       normal: new THREE.Vector3(0, 1, 0),
       forward: new THREE.Vector3(0, 0, -1),
       pitch: 0,
@@ -2726,7 +2726,7 @@
 
     // STYLE からの設定反映
     window.__setSphRadius = function(v) {
-      _sphWorld.R = Math.max(8, Math.min(80, +v || 50));
+      _sphWorld.R = Math.max(8, Math.min(80, +v || 10));
       _sphApplyRadius();
     };
     window.__setSphFov = function(v) {
@@ -12429,6 +12429,9 @@
         _renderWindowFrameOverlay();
       }
     }
+    // 初期モード (sphere) を適用 — 既存 scene.children を全部非表示にしてから render 開始
+    //   これにより平面モードがリロード時に一瞬映る問題を回避
+    try { if (typeof _setSceneMode === 'function') _setSceneMode('sphere'); } catch (_) {}
     tick();
 
     // space3: 自動 refresh は入室時 (socket 'init' 内で 1 回) のみ。

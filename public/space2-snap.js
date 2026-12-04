@@ -773,14 +773,16 @@
       effectStates[data.effect] = !!data.on;
       renderEffectToggles();
     });
-    // シーンモード受信 — ラジオ UI 同期
+    // シーンモード受信 — ラジオ UI 同期 + 効果ボタンの表示切替
     socket.on('sceneMode', (data) => {
       const m = (typeof data === 'string') ? data : (data && data.mode);
       if (m !== 'sphere' && m !== 'plane') return;
+      _currentSceneMode = m;
       const sphR = document.getElementById('sm-sphere');
       const plnR = document.getElementById('sm-plane');
       if (sphR) sphR.checked = (m === 'sphere');
       if (plnR) plnR.checked = (m === 'plane');
+      renderEffectToggles();   // 該当モードのセクションのみ表示
     });
     // ラジオ選択イベント → サーバーに emit
     const sphR = document.getElementById('sm-sphere');
@@ -793,10 +795,12 @@
   //   ・renderEffectToggles で innerHTML を書き換えるとボタン DOM が差し変わるため、
   //     listener は子ボタンではなく親コンテナに 1 度だけ登録する (event delegation)。
   let _effectListenerAttached = false;
+  let _currentSceneMode = 'sphere';
   function renderEffectToggles() {
     const list = document.getElementById('effect-list');
     if (!list) return;
-    const renderGroup = (title, items) => {
+    const renderGroup = (title, items, hidden) => {
+      if (hidden) return '';   // 現在のモードに該当しないセクションは完全非表示
       const header = '<div style="color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:0.5px; margin:8px 0 4px 0;">' + title + '</div>';
       if (!items || items.length === 0) {
         return header + '<div style="color:var(--muted); font-size:11px; padding:4px 0;">(現時点なし)</div>';
@@ -809,7 +813,10 @@
         </button>`;
       }).join('');
     };
-    list.innerHTML = renderGroup('球体効果', EFFECT_DEFS.sphere) + renderGroup('平面床効果', EFFECT_DEFS.plane);
+    const isSphere = (_currentSceneMode === 'sphere');
+    // 球体モード時: 平面効果を非表示 / 平面モード時: 球体効果を非表示
+    list.innerHTML = renderGroup('球体効果', EFFECT_DEFS.sphere, !isSphere)
+                   + renderGroup('平面床効果', EFFECT_DEFS.plane, isSphere);
     if (!_effectListenerAttached) {
       list.addEventListener('click', (ev) => {
         // 子ボタンまで遡って data-effect を拾う (span クリック対応)
@@ -938,7 +945,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 50, sphFov: 90, sphOverview: false };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);

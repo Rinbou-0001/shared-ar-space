@@ -166,7 +166,7 @@ const info360Config = {
 const styleConfig = {
   floorOpacity: 1.0,
   fixedCubePaused: false,
-  sphRadius: 50,          // 効果18 球体ワールド 半径 (8..80m)
+  sphRadius: 10,          // 球体ワールド 半径 (8..80m)
   sphFov: 90,             // 効果18 カメラ FOV (50..150°)
   sphOverview: false      // 効果18 Overview モード (true=俯瞰 / false=主観)
 };
