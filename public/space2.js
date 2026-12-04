@@ -2508,6 +2508,212 @@
       }
     };
 
+    // ===== 効果18: 球体ワールド (SphericalWorldTest 移植) =====
+    //   基盤: Claude参照/SphericalWorldTest.html (R=20 default, 160 ビル版)
+    //   本実装: R=50 default (STYLE可変 8-80), ビル=30 (Q6=d), FOV=90 default (STYLE可変 50-150)
+    //   仕様: Q1=a 全移植 / Q2=a 排他 / Q3=a 既存 pose 自動変換 / Q4=b 2モード
+    //         Q5=slider 50m / Q6=30 / Q7=slider 90° / Q8=a grid / Q9=a dark + 専用光源 / Q10=a 北極
+    const _sphWorld = {
+      active: false, mode: 0, blend: 0,     // mode: 0=first-person, 1=overview
+      R: 50, fov: 90,
+      normal: new THREE.Vector3(0, 1, 0),
+      forward: new THREE.Vector3(0, 0, -1),
+      pitch: 0,
+      pivot: null, planet: null, grid: null, buildings: [],
+      hemi: null, sun: null,
+      // 退避 (OFF 復元用)
+      priorBg: null, priorFov: null, priorFog: null,
+      priorAmbIntensity: null, priorDirIntensity: null,
+      priorCameraUp: new THREE.Vector3(0, 1, 0),
+    };
+    const _sphKeys = new Set();
+
+    (function _buildSphWorld() {
+      const pivot = new THREE.Group();
+      pivot.name = 'sph-world-root';
+      pivot.visible = false;
+      scene.add(pivot);
+      // 球体 (地面)
+      const sphereGeo = new THREE.SphereGeometry(1, 96, 64);
+      const planet = new THREE.Mesh(sphereGeo, new THREE.MeshStandardMaterial({ color: 0x203747, roughness: 1 }));
+      planet.name = 'sph-planet';
+      pivot.add(planet);
+      // ワイヤーフレーム grid
+      const grid = new THREE.LineSegments(
+        new THREE.WireframeGeometry(new THREE.SphereGeometry(1.002, 48, 32)),
+        new THREE.LineBasicMaterial({ color: 0x365b70, transparent: true, opacity: 0.5 })
+      );
+      grid.name = 'sph-grid';
+      pivot.add(grid);
+      // ビル 30 棟 (Fibonacci sphere 分布、北極周辺を除外)
+      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+      const boxMat = new THREE.MeshStandardMaterial({ color: 0x438dc5 });
+      const edgeGeo = new THREE.EdgesGeometry(boxGeo);
+      const edgeMat = new THREE.LineBasicMaterial({ color: 0x9ce8ff });
+      const up = new THREE.Vector3(0, 1, 0);
+      for (let i = 0; i < 30; i++) {
+        const y = 1 - 2 * (i + 0.5) / 30;
+        const a = i * 2.399963;
+        const n = new THREE.Vector3(Math.sqrt(1 - y * y) * Math.cos(a), y, Math.sqrt(1 - y * y) * Math.sin(a));
+        if (n.y > 0.98) continue;
+        const h = 1.2 + 2.8 * (0.5 + 0.5 * Math.sin(i * 13.7));
+        const b = new THREE.Mesh(boxGeo, boxMat);
+        b.add(new THREE.LineSegments(edgeGeo, edgeMat));
+        b.scale.set(1.1, h, 1.1);
+        b.quaternion.setFromUnitVectors(up, n);
+        pivot.add(b);
+        _sphWorld.buildings.push({ mesh: b, n: n, h: h });
+      }
+      // 専用光源 (OFF 時は intensity=0 で寝かせる)
+      const hemi = new THREE.HemisphereLight(0xd9f5ff, 0x243344, 0);
+      hemi.name = 'sph-hemi';
+      scene.add(hemi);
+      const sun = new THREE.DirectionalLight(0xffffff, 0);
+      sun.position.set(30, 50, 20);
+      sun.name = 'sph-sun';
+      scene.add(sun);
+      _sphWorld.pivot = pivot; _sphWorld.planet = planet; _sphWorld.grid = grid;
+      _sphWorld.hemi = hemi; _sphWorld.sun = sun;
+      _sphApplyRadius();
+      if (typeof log === 'function') log('[sph-world] built (30 buildings, R=' + _sphWorld.R + ')', 'ok');
+    })();
+
+    function _sphApplyRadius() {
+      const R = _sphWorld.R;
+      if (_sphWorld.pivot) _sphWorld.pivot.scale.setScalar(R);
+      for (const { mesh, n, h } of _sphWorld.buildings) {
+        mesh.position.copy(n).multiplyScalar(R + h / 2);
+      }
+    }
+
+    // 排他切替: 既存の床・既定光源・fog・background を退避/復元 + 他効果の自動 OFF
+    function _setEffect18(on) {
+      if (on === _sphWorld.active) return;
+      _sphWorld.active = !!on;
+      if (on) {
+        // 退避
+        _sphWorld.priorBg = scene.background;
+        _sphWorld.priorFov = camera.fov;
+        _sphWorld.priorFog = scene.fog;
+        _sphWorld.priorAmbIntensity = sceneAmbient.intensity;
+        _sphWorld.priorDirIntensity = dirLight.intensity;
+        _sphWorld.priorCameraUp.copy(camera.up);
+        // 置換
+        scene.background = new THREE.Color(0x080f17);
+        scene.fog = null;
+        camera.fov = _sphWorld.fov;
+        camera.updateProjectionMatrix();
+        sceneAmbient.intensity = 0;
+        dirLight.intensity = 0;
+        _sphWorld.hemi.intensity = 2;
+        _sphWorld.sun.intensity = 2;
+        // 床面 (既存) 非表示
+        if (typeof floor !== 'undefined' && floor) floor.visible = false;
+        // 球体ワールド表示
+        _sphWorld.pivot.visible = true;
+        // 状態リセット (Q10=a 北極入室)
+        _sphWorld.normal.set(0, 1, 0);
+        _sphWorld.forward.set(0, 0, -1);
+        _sphWorld.pitch = 0;
+        _sphWorld.mode = 0;
+        _sphWorld.blend = 0;
+        if (typeof log === 'function') log('[effect18] sphere world ON (R=' + _sphWorld.R + ', fov=' + _sphWorld.fov + ')', 'ok');
+      } else {
+        // 復元
+        if (_sphWorld.priorBg !== null) scene.background = _sphWorld.priorBg;
+        if (_sphWorld.priorFov !== null) { camera.fov = _sphWorld.priorFov; camera.updateProjectionMatrix(); }
+        if (_sphWorld.priorFog !== null) scene.fog = _sphWorld.priorFog;
+        if (_sphWorld.priorAmbIntensity !== null) sceneAmbient.intensity = _sphWorld.priorAmbIntensity;
+        if (_sphWorld.priorDirIntensity !== null) dirLight.intensity = _sphWorld.priorDirIntensity;
+        _sphWorld.hemi.intensity = 0;
+        _sphWorld.sun.intensity = 0;
+        camera.up.copy(_sphWorld.priorCameraUp);
+        if (typeof floor !== 'undefined' && floor) floor.visible = true;
+        _sphWorld.pivot.visible = false;
+        if (typeof log === 'function') log('[effect18] sphere world OFF (restored)', 'ok');
+      }
+    }
+    window.__setEffect18 = _setEffect18;
+
+    // 球面移動 + カメラ姿勢更新 (毎フレーム)
+    function _sphWorldTick(dt) {
+      if (!_sphWorld.active) return;
+      const R = _sphWorld.R;
+      // WASD 移動 — 球面接線上を quaternion 回転で移動
+      const right = new THREE.Vector3().crossVectors(_sphWorld.forward, _sphWorld.normal).normalize();
+      const move = new THREE.Vector3();
+      if (_sphKeys.has('w')) move.add(_sphWorld.forward);
+      if (_sphKeys.has('s')) move.sub(_sphWorld.forward);
+      if (_sphKeys.has('d')) move.add(right);
+      if (_sphKeys.has('a')) move.sub(right);
+      if (move.lengthSq()) {
+        move.normalize();
+        const axis = new THREE.Vector3().crossVectors(_sphWorld.normal, move).normalize();
+        const angle = dt * 4 / R;
+        _sphWorld.normal.applyAxisAngle(axis, angle).normalize();
+        _sphWorld.forward.applyAxisAngle(axis, angle)
+          .addScaledVector(_sphWorld.normal, -_sphWorld.forward.dot(_sphWorld.normal))
+          .normalize();
+      }
+      // モード遷移 (first-person ↔ overview)
+      _sphWorld.blend = THREE.MathUtils.lerp(_sphWorld.blend, _sphWorld.mode, 1 - Math.exp(-dt * 5));
+      const eye = _sphWorld.normal.clone().multiplyScalar(R + 1.5);
+      const dir = _sphWorld.forward.clone().multiplyScalar(Math.cos(_sphWorld.pitch))
+        .addScaledVector(_sphWorld.normal, Math.sin(_sphWorld.pitch));
+      const overview = _sphWorld.normal.clone().multiplyScalar(R * 2.8 + 8)
+        .addScaledVector(_sphWorld.forward, -R * 1.4);
+      camera.position.copy(eye).lerp(overview, _sphWorld.blend);
+      const target = eye.clone().addScaledVector(dir, 10).lerp(new THREE.Vector3(), _sphWorld.blend);
+      camera.up.copy(_sphWorld.normal).lerp(_sphWorld.forward, _sphWorld.blend * 0.8).normalize();
+      camera.lookAt(target);
+    }
+    window.__sphWorldTick = _sphWorldTick;
+
+    // STYLE からの設定反映
+    window.__setSphRadius = function(v) {
+      _sphWorld.R = Math.max(8, Math.min(80, +v || 50));
+      _sphApplyRadius();
+    };
+    window.__setSphFov = function(v) {
+      _sphWorld.fov = Math.max(50, Math.min(150, +v || 90));
+      if (_sphWorld.active) { camera.fov = _sphWorld.fov; camera.updateProjectionMatrix(); }
+    };
+    window.__setSphOverview = function(on) {
+      _sphWorld.mode = on ? 1 : 0;
+    };
+
+    // 入力ハンドラ (効果18 ON 時のみ処理)
+    window.addEventListener('keydown', (e) => {
+      if (!_sphWorld.active) return;
+      const k = String(e.key || '').toLowerCase();
+      if (k === 'w' || k === 'a' || k === 's' || k === 'd') { _sphKeys.add(k); e.preventDefault(); }
+    });
+    window.addEventListener('keyup', (e) => {
+      const k = String(e.key || '').toLowerCase();
+      _sphKeys.delete(k);
+    });
+    window.addEventListener('blur', () => _sphKeys.clear());
+    // pointer ドラッグで視線 (canvas 全体をキャプチャ)
+    let _sphDrag = false, _sphLX = 0, _sphLY = 0;
+    const _sphCanvas = (typeof renderer !== 'undefined' && renderer && renderer.domElement) ? renderer.domElement : null;
+    if (_sphCanvas) {
+      _sphCanvas.addEventListener('pointerdown', (e) => {
+        if (!_sphWorld.active) return;
+        _sphDrag = true; _sphLX = e.clientX; _sphLY = e.clientY;
+        try { _sphCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      _sphCanvas.addEventListener('pointermove', (e) => {
+        if (!_sphWorld.active || !_sphDrag) return;
+        _sphWorld.forward.applyAxisAngle(_sphWorld.normal, -(e.clientX - _sphLX) * 0.005);
+        _sphWorld.pitch = THREE.MathUtils.clamp(_sphWorld.pitch - (e.clientY - _sphLY) * 0.005, -1.45, 1.45);
+        _sphLX = e.clientX; _sphLY = e.clientY;
+      });
+      const end = () => { _sphDrag = false; };
+      _sphCanvas.addEventListener('pointerup', end);
+      _sphCanvas.addEventListener('pointercancel', end);
+      _sphCanvas.addEventListener('lostpointercapture', end);
+    }
+
     // ===== Shibuya ラジアルウェーブ (案 X: 床面マテリアル方式 + Pulse 発火式) =====
     //   床面と同じ Y レベルの薄い平面 (100m × 100m) に 1 枚の ShaderMaterial を貼り、
     //   fragment で "どの 1m セルに属するか" を算出 → セル中心 → 原点距離。
@@ -9318,6 +9524,15 @@
         if (typeof data.fixedCubePaused === 'boolean' && typeof window.__setFixedCubePaused === 'function') {
           window.__setFixedCubePaused(data.fixedCubePaused);
         }
+        if (typeof data.sphRadius === 'number' && typeof window.__setSphRadius === 'function') {
+          window.__setSphRadius(data.sphRadius);
+        }
+        if (typeof data.sphFov === 'number' && typeof window.__setSphFov === 'function') {
+          window.__setSphFov(data.sphFov);
+        }
+        if (typeof data.sphOverview === 'boolean' && typeof window.__setSphOverview === 'function') {
+          window.__setSphOverview(data.sphOverview);
+        }
       });
 
       // 窓枠グリッド自動生成 seed 受信 (入室時 1 回、全ロール共通)
@@ -9357,9 +9572,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17 && n !== 18) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false, 18: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -9509,6 +9724,13 @@
             window.__setEffect17(on);
           }
           log('動画立方体 ' + (on ? 'OFF (fade-out)' : 'ON (spawn 復活)') + ' (effect17)', 'ok');
+        }
+        if (n === 18) {
+          // 効果18: 球体ワールド (新規テーマ) — SphericalWorldTest 移植、排他モード
+          if (typeof window.__setEffect18 === 'function') {
+            window.__setEffect18(on);
+          }
+          log('球体ワールド ' + (on ? 'ON' : 'OFF') + ' (effect18)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -9672,6 +9894,7 @@
     if (typeof window.__cubeWaveUpdate === 'function') updaters.push(window.__cubeWaveUpdate);
     if (typeof window.__cubeRippleUpdate === 'function') updaters.push(window.__cubeRippleUpdate);
     if (typeof window.__videoCubeRippleUpdate === 'function') updaters.push(window.__videoCubeRippleUpdate);
+    if (typeof window.__sphWorldTick === 'function') updaters.push(window.__sphWorldTick);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
     if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用
@@ -11619,8 +11842,8 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false, 18: false };
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {

@@ -55,6 +55,7 @@
     { n: 15, label: '効果15 (情報空間360)' },
     { n: 16, label: '効果16 (固定立方体)' },
     { n: 17, label: '効果17 (動画立方体)' },
+    { n: 18, label: '効果18 (球体ワールド)' },
   ];
   const effectStates = {};   // id → { entryTag, display:{width,height}, customTags:[], snapFace, pos:{x,y,z} }
   let activeFaceLabel = 'A';
@@ -910,7 +911,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0, fixedCubePaused: false };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 50, sphFov: 90, sphOverview: false };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);
@@ -935,6 +936,34 @@
         sendCfg();
       });
     }
+    // 球体ワールド (効果18) スライダー + overview トグル
+    const sphREl = document.getElementById('style-sph-radius');
+    const sphRVal = document.getElementById('style-sph-radius-val');
+    if (sphREl) {
+      sphREl.addEventListener('input', () => {
+        cfg.sphRadius = Number(sphREl.value);
+        if (sphRVal) sphRVal.textContent = sphREl.value;
+        sendCfg();
+      });
+    }
+    const sphFEl = document.getElementById('style-sph-fov');
+    const sphFVal = document.getElementById('style-sph-fov-val');
+    if (sphFEl) {
+      sphFEl.addEventListener('input', () => {
+        cfg.sphFov = Number(sphFEl.value);
+        if (sphFVal) sphFVal.textContent = sphFEl.value;
+        sendCfg();
+      });
+    }
+    const sphOEl = document.getElementById('style-sph-overview');
+    const sphOVal = document.getElementById('style-sph-overview-val');
+    if (sphOEl) {
+      sphOEl.addEventListener('change', () => {
+        cfg.sphOverview = sphOEl.checked;
+        if (sphOVal) sphOVal.textContent = sphOEl.checked ? 'ON' : 'OFF';
+        sendCfg();
+      });
+    }
     // サーバーから styleConfig 受信 → UI を同期
     if (window.__i360Socket) {
       window.__i360Socket.on('styleConfig', (data) => {
@@ -949,6 +978,21 @@
           cfg.fixedCubePaused = data.fixedCubePaused;
           if (pauseEl) pauseEl.checked = data.fixedCubePaused;
           if (pauseVal) pauseVal.textContent = data.fixedCubePaused ? 'ON' : 'OFF';
+        }
+        if (typeof data.sphRadius === 'number') {
+          cfg.sphRadius = data.sphRadius;
+          if (sphREl) sphREl.value = String(data.sphRadius);
+          if (sphRVal) sphRVal.textContent = String(data.sphRadius);
+        }
+        if (typeof data.sphFov === 'number') {
+          cfg.sphFov = data.sphFov;
+          if (sphFEl) sphFEl.value = String(data.sphFov);
+          if (sphFVal) sphFVal.textContent = String(data.sphFov);
+        }
+        if (typeof data.sphOverview === 'boolean') {
+          cfg.sphOverview = data.sphOverview;
+          if (sphOEl) sphOEl.checked = data.sphOverview;
+          if (sphOVal) sphOVal.textContent = data.sphOverview ? 'ON' : 'OFF';
         }
       });
     }
