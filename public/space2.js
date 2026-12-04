@@ -10638,6 +10638,8 @@
       });
       window.addEventListener('mousemove', (e) => {
         if (!dragging) return;
+        // 効果18 ON 時は球体ワールド専用の pointer ハンドラ側で視線制御するためスキップ
+        if (window.__effect && window.__effect[18]) return;
         const dx = e.clientX - lastX, dy = e.clientY - lastY;
         lastX = e.clientX; lastY = e.clientY;
         const SENS = 0.0035;
@@ -10687,6 +10689,8 @@
       const moveTmp = new THREE.Vector3();
       let _sceneObjSentAt = 0;
       function updateMove(dt) {
+        // 効果18 (球体ワールド) ON 時は _sphWorldTick 側で camera を完全制御するため早期 return
+        if (window.__effect && window.__effect[18]) return;
         // 移動 Box を掴んでいる間は WASD/QE / camera 移動を全て凍結 (画面固定)
         for (const c of movableCubes) {
           if (c.userData.held) return;
