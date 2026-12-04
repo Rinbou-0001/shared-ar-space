@@ -2561,7 +2561,9 @@
         b.add(new THREE.LineSegments(edgeGeo, edgeMat));
         b.scale.set(1.1, h, 1.1);
         b.quaternion.setFromUnitVectors(up, n);
-        pivot.add(b);
+        b.name = 'sph-building-' + i;
+        b.visible = false;      // 効果18 ON 時のみ表示
+        scene.add(b);           // Fix 1: pivot ではなく scene 直下 (pivot.scale の二重適用防止)
         _sphWorld.buildings.push({ mesh: b, n: n, h: h });
       }
       // 専用光源 (OFF 時は intensity=0 で寝かせる)
@@ -2586,50 +2588,97 @@
       }
     }
 
-    // 排他切替: 既存の床・既定光源・fog・background を退避/復元 + 他効果の自動 OFF
+    // sphere world 系の object 名 prefix (非表示対象から除外)
+    const _sphOwnNames = new Set(['sph-world-root', 'sph-planet', 'sph-grid', 'sph-hemi', 'sph-sun']);
+    function _sphIsOwn(obj) {
+      if (!obj || !obj.name) return false;
+      if (_sphOwnNames.has(obj.name)) return true;
+      if (obj.name.startsWith('sph-')) return true;
+      return false;
+    }
+
+    // 排他切替: 既存の全オブジェクトを退避/復元 + camera 設定切替 + 他効果自動 OFF
     function _setEffect18(on) {
       if (on === _sphWorld.active) return;
       _sphWorld.active = !!on;
       if (on) {
-        // 退避
+        // Fix 4: 他効果 (5〜17 のうち表示を伴うもの) をマスター経由で自動 OFF
+        try {
+          if (typeof socket !== 'undefined' && socket && socket.connected && typeof ROLE !== 'undefined' && ROLE === 'master') {
+            for (const otherN of [5, 6, 7, 8, 9, 13, 14, 15, 16, 17]) {
+              if (window.__effect && window.__effect[otherN]) {
+                socket.emit('effectState', { effect: otherN, on: false });
+              }
+            }
+          }
+        } catch (_) {}
+        // 退避: 既存 scene.children の visible 状態を記録 + 全部非表示 (sph-* は除外)
         _sphWorld.priorBg = scene.background;
         _sphWorld.priorFov = camera.fov;
         _sphWorld.priorFog = scene.fog;
         _sphWorld.priorAmbIntensity = sceneAmbient.intensity;
         _sphWorld.priorDirIntensity = dirLight.intensity;
         _sphWorld.priorCameraUp.copy(camera.up);
+        _sphWorld.priorCameraNear = camera.near;
+        for (const obj of scene.children) {
+          if (_sphIsOwn(obj)) continue;
+          obj.__sphPriorVisible = obj.visible;
+          obj.visible = false;
+        }
+        // 動画立方体プール (個別参照で管理) の visibility 退避
+        for (const c of _videoCubes) {
+          c.__sphPriorMesh = c.mesh.visible;
+          c.__sphPriorWave = c.wave.group.visible;
+          c.__sphPriorRipple = c.ripple ? c.ripple.mesh.visible : false;
+        }
         // 置換
         scene.background = new THREE.Color(0x080f17);
         scene.fog = null;
         camera.fov = _sphWorld.fov;
+        camera.near = 0.05;          // Fix 5: 大スケール時のクリッピング回避
         camera.updateProjectionMatrix();
         sceneAmbient.intensity = 0;
         dirLight.intensity = 0;
         _sphWorld.hemi.intensity = 2;
         _sphWorld.sun.intensity = 2;
-        // 床面 (既存) 非表示
-        if (typeof floor !== 'undefined' && floor) floor.visible = false;
         // 球体ワールド表示
         _sphWorld.pivot.visible = true;
+        for (const { mesh } of _sphWorld.buildings) mesh.visible = true;
         // 状態リセット (Q10=a 北極入室)
         _sphWorld.normal.set(0, 1, 0);
         _sphWorld.forward.set(0, 0, -1);
         _sphWorld.pitch = 0;
         _sphWorld.mode = 0;
         _sphWorld.blend = 0;
-        if (typeof log === 'function') log('[effect18] sphere world ON (R=' + _sphWorld.R + ', fov=' + _sphWorld.fov + ')', 'ok');
+        if (typeof log === 'function') log('[effect18] sphere world ON (R=' + _sphWorld.R + ', fov=' + _sphWorld.fov + ', suspended ' + scene.children.length + ' children)', 'ok');
       } else {
         // 復元
         if (_sphWorld.priorBg !== null) scene.background = _sphWorld.priorBg;
-        if (_sphWorld.priorFov !== null) { camera.fov = _sphWorld.priorFov; camera.updateProjectionMatrix(); }
+        if (_sphWorld.priorFov !== null) { camera.fov = _sphWorld.priorFov; }
+        if (_sphWorld.priorCameraNear !== undefined) camera.near = _sphWorld.priorCameraNear;
+        camera.updateProjectionMatrix();
         if (_sphWorld.priorFog !== null) scene.fog = _sphWorld.priorFog;
         if (_sphWorld.priorAmbIntensity !== null) sceneAmbient.intensity = _sphWorld.priorAmbIntensity;
         if (_sphWorld.priorDirIntensity !== null) dirLight.intensity = _sphWorld.priorDirIntensity;
         _sphWorld.hemi.intensity = 0;
         _sphWorld.sun.intensity = 0;
         camera.up.copy(_sphWorld.priorCameraUp);
-        if (typeof floor !== 'undefined' && floor) floor.visible = true;
+        // 既存 scene.children visible 復元
+        for (const obj of scene.children) {
+          if (_sphIsOwn(obj)) continue;
+          if (obj.__sphPriorVisible !== undefined) {
+            obj.visible = obj.__sphPriorVisible;
+            delete obj.__sphPriorVisible;
+          }
+        }
+        // 動画立方体プール復元
+        for (const c of _videoCubes) {
+          if (c.__sphPriorMesh !== undefined) { c.mesh.visible = c.__sphPriorMesh; delete c.__sphPriorMesh; }
+          if (c.__sphPriorWave !== undefined) { c.wave.group.visible = c.__sphPriorWave; delete c.__sphPriorWave; }
+          if (c.__sphPriorRipple !== undefined && c.ripple) { c.ripple.mesh.visible = c.__sphPriorRipple; delete c.__sphPriorRipple; }
+        }
         _sphWorld.pivot.visible = false;
+        for (const { mesh } of _sphWorld.buildings) mesh.visible = false;
         if (typeof log === 'function') log('[effect18] sphere world OFF (restored)', 'ok');
       }
     }
