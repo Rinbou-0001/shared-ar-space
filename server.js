@@ -113,7 +113,10 @@ let moveConfig = { sensitivity: 10 };
 // 効果2 (camera のスプレー缶 UI モード) はデフォルト ON 恒常化
 // 初期状態 (案 X): Shibuya skydome + content は常時表示 (baseline)、効果6 (Shibuya タイル) は OFF
 //   効果5 (Google) / 効果13 (default 室内) は明示的 ON 時のみ表示
-let effectState = { 1: true, 2: true, 3: false, 4: false, 5: false, 6: false, 7: false, 13: false, 14: false, 15: false, 16: false, 17: false, 18: false };
+let effectState = { 1: true, 2: true, 3: false, 4: false, 5: false, 6: false, 7: false, 13: false, 14: false, 15: false, 16: false, 17: false };
+// シーンモード: 'sphere' = 球体ワールド (default), 'plane' = 平面床 (従来)
+// 各効果は所属モードが ON の時のみ機能する
+let sceneMode = 'sphere';
 // 窓枠グリッド自動生成用 seed: 接続時ごとに新規生成 (案 S-2、クライアント別固有窓)
 
 // space3 スプレー履歴 (dome 上の全打点)。新規接続時に sprayBatch で送信して同期。
@@ -216,7 +219,7 @@ io.on('connection', (socket) => {
   // 接続直後に現在の移動感度 (space2 のみ利用)
   socket.emit('moveConfig', moveConfig);
   // 接続直後に space3 検証トグルの現在値を配信 (新規 camera クライアントの初期モード決定用)
-  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]) {
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
     socket.emit('effectState', { effect: n, on: !!effectState[n] });
   }
   // 窓枠グリッド seed を配信 (接続時にクライアント別の新規 seed を生成)
@@ -225,6 +228,7 @@ io.on('connection', (socket) => {
   // 効果15 情報空間360 設定値を接続直後に配信
   socket.emit('info360Config', info360Config);
   socket.emit('styleConfig', styleConfig);
+  socket.emit('sceneMode', sceneMode);
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
   if (sprayHistory.length > 0) {
     const CHUNK = 1000;
@@ -599,7 +603,7 @@ io.on('connection', (socket) => {
     }
     if (!data || typeof data !== 'object') return;
     const n = data.effect;
-    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17 && n !== 18) return;
+    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17) return;
     effectState[n] = !!data.on;
     console.log('[effectState] accepted: 効果' + n + ' →', effectState[n], '(from role=' + sender.role + ')');
     io.emit('effectState', { effect: n, on: effectState[n] });
@@ -698,6 +702,17 @@ io.on('connection', (socket) => {
     if (typeof data.sphFov === 'number')     styleConfig.sphFov     = Math.max(50, Math.min(150, data.sphFov));
     if (typeof data.sphOverview === 'boolean') styleConfig.sphOverview = data.sphOverview;
     io.emit('styleConfig', styleConfig);
+  });
+
+  // sceneMode 切替 (master / snap-panel 専用) — 'sphere' | 'plane'
+  socket.on('sceneMode', (data) => {
+    const m = (typeof data === 'string') ? data : (data && data.mode);
+    if (m !== 'sphere' && m !== 'plane') return;
+    const sender = users.get(socket.id);
+    if (!sender) return;
+    if (sender.role !== 'master' && sender.role !== 'snap-panel') return;
+    sceneMode = m;
+    io.emit('sceneMode', sceneMode);
   });
 
   // snap パネルからの identify — role を 'snap-panel' に設定して effectState 送信権限を付与

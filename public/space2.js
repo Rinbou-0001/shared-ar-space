@@ -2597,21 +2597,18 @@
       return false;
     }
 
-    // 排他切替: 既存の全オブジェクトを退避/復元 + camera 設定切替 + 他効果自動 OFF
-    function _setEffect18(on) {
+    // シーンモード切替: 'sphere' = 球体ワールド (default) / 'plane' = 平面床 (従来)
+    //   既存の全オブジェクトを退避/復元 + camera 設定切替
+    //   平面効果 (1〜17) は所属モード (plane) が ON の時のみ機能する (各ハンドラで mode 判定)
+    //   モード切替時に camera 初期位置をリセット (Q5 指示)
+    window.__sceneMode = 'sphere';   // 初期モード (サーバーからも配信される)
+    function _setSceneMode(m) {
+      const on = (m === 'sphere');
       if (on === _sphWorld.active) return;
-      _sphWorld.active = !!on;
+      _sphWorld.active = on;
+      window.__sceneMode = on ? 'sphere' : 'plane';
       if (on) {
-        // Fix 4: 他効果 (5〜17 のうち表示を伴うもの) をマスター経由で自動 OFF
-        try {
-          if (typeof socket !== 'undefined' && socket && socket.connected && typeof ROLE !== 'undefined' && ROLE === 'master') {
-            for (const otherN of [5, 6, 7, 8, 9, 13, 14, 15, 16, 17]) {
-              if (window.__effect && window.__effect[otherN]) {
-                socket.emit('effectState', { effect: otherN, on: false });
-              }
-            }
-          }
-        } catch (_) {}
+        // === 球体モードへ切替 ===
         // 退避: 既存 scene.children の visible 状態を記録 + 全部非表示 (sph-* は除外)
         _sphWorld.priorBg = scene.background;
         _sphWorld.priorFov = camera.fov;
@@ -2620,39 +2617,41 @@
         _sphWorld.priorDirIntensity = dirLight.intensity;
         _sphWorld.priorCameraUp.copy(camera.up);
         _sphWorld.priorCameraNear = camera.near;
+        _sphWorld.priorCameraPos = camera.position.clone();
+        _sphWorld.priorCameraQuat = camera.quaternion.clone();
         for (const obj of scene.children) {
           if (_sphIsOwn(obj)) continue;
           obj.__sphPriorVisible = obj.visible;
           obj.visible = false;
         }
-        // 動画立方体プール (個別参照で管理) の visibility 退避
         for (const c of _videoCubes) {
           c.__sphPriorMesh = c.mesh.visible;
           c.__sphPriorWave = c.wave.group.visible;
           c.__sphPriorRipple = c.ripple ? c.ripple.mesh.visible : false;
+          c.mesh.visible = false;
+          c.wave.group.visible = false;
+          if (c.ripple) c.ripple.mesh.visible = false;
         }
-        // 置換
         scene.background = new THREE.Color(0x080f17);
         scene.fog = null;
         camera.fov = _sphWorld.fov;
-        camera.near = 0.05;          // Fix 5: 大スケール時のクリッピング回避
+        camera.near = 0.05;
         camera.updateProjectionMatrix();
         sceneAmbient.intensity = 0;
         dirLight.intensity = 0;
         _sphWorld.hemi.intensity = 2;
         _sphWorld.sun.intensity = 2;
-        // 球体ワールド表示
         _sphWorld.pivot.visible = true;
         for (const { mesh } of _sphWorld.buildings) mesh.visible = true;
-        // 状態リセット (Q10=a 北極入室)
+        // 球体モード初期視点: 北極 (0,1,0)、forward -Z、pitch 0
         _sphWorld.normal.set(0, 1, 0);
         _sphWorld.forward.set(0, 0, -1);
         _sphWorld.pitch = 0;
         _sphWorld.mode = 0;
         _sphWorld.blend = 0;
-        if (typeof log === 'function') log('[effect18] sphere world ON (R=' + _sphWorld.R + ', fov=' + _sphWorld.fov + ', suspended ' + scene.children.length + ' children)', 'ok');
+        if (typeof log === 'function') log('[sceneMode] sphere ON (R=' + _sphWorld.R + ', fov=' + _sphWorld.fov + ')', 'ok');
       } else {
-        // 復元
+        // === 平面モードへ切替 ===
         if (_sphWorld.priorBg !== null) scene.background = _sphWorld.priorBg;
         if (_sphWorld.priorFov !== null) { camera.fov = _sphWorld.priorFov; }
         if (_sphWorld.priorCameraNear !== undefined) camera.near = _sphWorld.priorCameraNear;
@@ -2663,7 +2662,6 @@
         _sphWorld.hemi.intensity = 0;
         _sphWorld.sun.intensity = 0;
         camera.up.copy(_sphWorld.priorCameraUp);
-        // 既存 scene.children visible 復元
         for (const obj of scene.children) {
           if (_sphIsOwn(obj)) continue;
           if (obj.__sphPriorVisible !== undefined) {
@@ -2671,7 +2669,6 @@
             delete obj.__sphPriorVisible;
           }
         }
-        // 動画立方体プール復元
         for (const c of _videoCubes) {
           if (c.__sphPriorMesh !== undefined) { c.mesh.visible = c.__sphPriorMesh; delete c.__sphPriorMesh; }
           if (c.__sphPriorWave !== undefined) { c.wave.group.visible = c.__sphPriorWave; delete c.__sphPriorWave; }
@@ -2679,10 +2676,19 @@
         }
         _sphWorld.pivot.visible = false;
         for (const { mesh } of _sphWorld.buildings) mesh.visible = false;
-        if (typeof log === 'function') log('[effect18] sphere world OFF (restored)', 'ok');
+        // 平面モード初期視点: 入室時の SPAWN_POS + INIT_YAW
+        try {
+          camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
+          const _e = new THREE.Euler(INIT_PITCH, INIT_YAW, 0, 'YXZ');
+          camera.quaternion.setFromEuler(_e);
+          if (typeof window.__obsResync === 'function') window.__obsResync();
+        } catch (_) {}
+        if (typeof log === 'function') log('[sceneMode] plane ON (restored)', 'ok');
       }
     }
-    window.__setEffect18 = _setEffect18;
+    window.__setSceneMode = _setSceneMode;
+    // 旧 API 互換 (廃止予定、effect18 を渡されたら sceneMode に変換)
+    window.__setEffect18 = function(on) { _setSceneMode(on ? 'sphere' : 'plane'); };
 
     // 球面移動 + カメラ姿勢更新 (毎フレーム)
     function _sphWorldTick(dt) {
@@ -9563,6 +9569,28 @@
         if (typeof window.__info360OnConfig === 'function') window.__info360OnConfig(data);
       });
 
+      // シーンモード受信 — 'sphere' | 'plane'
+      socket.on('sceneMode', (data) => {
+        const m = (typeof data === 'string') ? data : (data && data.mode);
+        if (m !== 'sphere' && m !== 'plane') return;
+        if (typeof window.__setSceneMode === 'function') {
+          window.__setSceneMode(m);
+        }
+        // マスターパネルボタン見た目を同期
+        const sphBtn = document.getElementById('m-mode-sphere');
+        const plnBtn = document.getElementById('m-mode-plane');
+        if (sphBtn) {
+          sphBtn.textContent = '球体モード (' + (m === 'sphere' ? 'ON' : 'OFF') + ')';
+          sphBtn.style.background = (m === 'sphere') ? '#22c55e' : '#475569';
+          sphBtn.style.color = (m === 'sphere') ? '#052e16' : 'white';
+        }
+        if (plnBtn) {
+          plnBtn.textContent = '平面モード (' + (m === 'plane' ? 'ON' : 'OFF') + ')';
+          plnBtn.style.background = (m === 'plane') ? '#22c55e' : '#475569';
+          plnBtn.style.color = (m === 'plane') ? '#052e16' : 'white';
+        }
+      });
+
       // STYLE タブ (snap-panel) から送られる styleConfig を反映
       //   { floorOpacity: 0..1, fixedCubePaused: bool } 形式。将来色制御等を追加予定
       socket.on('styleConfig', (data) => {
@@ -9621,9 +9649,9 @@
       socket.on('effectState', (data) => {
         if (!data || typeof data !== 'object') return;
         const n = data.effect;
-        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17 && n !== 18) return;
+        if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11 && n !== 12 && n !== 13 && n !== 14 && n !== 15 && n !== 16 && n !== 17) return;
         const on = !!data.on;
-        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false, 18: false };
+        window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false };
         window.__effect[n] = on;
         // master UI 同期 (ボタン見た目を on/off に合わせる)
         if (ROLE === 'master') {
@@ -9773,13 +9801,6 @@
             window.__setEffect17(on);
           }
           log('動画立方体 ' + (on ? 'OFF (fade-out)' : 'ON (spawn 復活)') + ' (effect17)', 'ok');
-        }
-        if (n === 18) {
-          // 効果18: 球体ワールド (新規テーマ) — SphericalWorldTest 移植、排他モード
-          if (typeof window.__setEffect18 === 'function') {
-            window.__setEffect18(on);
-          }
-          log('球体ワールド ' + (on ? 'ON' : 'OFF') + ' (effect18)', 'ok');
         }
         if (n === 8) {
           // 効果8 (改): 窓枠前面に自前サイト (iframe) を表示 (CSS3DRenderer 使用)
@@ -10638,8 +10659,8 @@
       });
       window.addEventListener('mousemove', (e) => {
         if (!dragging) return;
-        // 効果18 ON 時は球体ワールド専用の pointer ハンドラ側で視線制御するためスキップ
-        if (window.__effect && window.__effect[18]) return;
+        // 球体モード時は球体ワールド専用の pointer ハンドラ側で視線制御するためスキップ
+        if (window.__sceneMode === 'sphere') return;
         const dx = e.clientX - lastX, dy = e.clientY - lastY;
         lastX = e.clientX; lastY = e.clientY;
         const SENS = 0.0035;
@@ -10689,8 +10710,8 @@
       const moveTmp = new THREE.Vector3();
       let _sceneObjSentAt = 0;
       function updateMove(dt) {
-        // 効果18 (球体ワールド) ON 時は _sphWorldTick 側で camera を完全制御するため早期 return
-        if (window.__effect && window.__effect[18]) return;
+        // 球体モード時は _sphWorldTick 側で camera を完全制御するため早期 return
+        if (window.__sceneMode === 'sphere') return;
         // 移動 Box を掴んでいる間は WASD/QE / camera 移動を全て凍結 (画面固定)
         for (const c of movableCubes) {
           if (c.userData.held) return;
@@ -11895,8 +11916,16 @@
       //     - 効果2, 3: 未割当 (指示待ち)
       //   ・ボタン見た目の更新は socket.on('effectState') 側で行う (サーバー往復後に反映)
       // ==================================================
-      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false, 18: false };
-      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18].forEach((n) => {
+      window.__effect = window.__effect || { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false, 8: false, 9: false, 10: false, 11: false, 12: false, 13: false, 14: false, 15: false, 16: false, 17: false };
+      // モード切替ボタン (球体/平面) — master のみ送信、全クライアント同期
+      ['sphere', 'plane'].forEach((m) => {
+        const btn = document.getElementById('m-mode-' + m);
+        if (!btn) return;
+        btn.addEventListener('click', () => {
+          if (socket && socket.connected) socket.emit('sceneMode', m);
+        });
+      });
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].forEach((n) => {
         const btn = document.getElementById('m-effect-' + n);
         if (!btn) return;
         btn.addEventListener('click', () => {

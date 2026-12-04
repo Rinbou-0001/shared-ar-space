@@ -672,14 +672,20 @@
     <details>
       <summary>検証</summary>
       <div class="m-body">
-        <div class="hint" style="color:#67e8f9;">実装内容の効果を切り替えて確認するためのトグル</div>
+        <div class="hint" style="color:#67e8f9;">モード選択 (球体 / 平面)。モード切替時に camera 初期位置をリセット。</div>
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <button id="m-mode-sphere" class="m-mode-btn" data-mode="sphere" style="background:#22c55e; color:#052e16; padding:6px 10px;">球体モード (ON)</button>
+          <button id="m-mode-plane" class="m-mode-btn" data-mode="plane" style="background:#475569; color:white; padding:6px 10px;">平面モード (OFF)</button>
+        </div>
+        <div class="hint" style="color:#67e8f9; margin-top:8px;">[球体効果] (球体モード時のみ機能)</div>
+        <div class="row" style="gap:6px; flex-wrap:wrap;">
+          <span style="color:#94a3b8; font-size:11px;">(現時点なし — 将来追加予定)</span>
+        </div>
+        <div class="hint" style="color:#67e8f9; margin-top:8px;">[平面床効果] (平面モード時のみ機能)</div>
         <div class="row" style="gap:6px; flex-wrap:wrap;">
           <button id="m-effect-2" class="m-effect-btn" data-effect="2" data-on="1" style="background:#22c55e; color:#052e16; padding:6px 10px;">効果2: ON</button>
           <button id="m-effect-3" class="m-effect-btn" data-effect="3" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果3 (影): OFF</button>
           <button id="m-effect-4" class="m-effect-btn" data-effect="4" data-on="1" style="background:#22c55e; color:#052e16; padding:6px 10px;">効果4 (魚): ON</button>
-        </div>
-        <!-- 2段目: テーマ切替 + 窓枠 -->
-        <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:4px;">
           <button id="m-effect-5" class="m-effect-btn" data-effect="5" data-on="1" style="background:#22c55e; color:#052e16; padding:6px 10px;">効果5: ON</button>
           <button id="m-effect-6" class="m-effect-btn" data-effect="6" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果6: OFF</button>
           <button id="m-effect-7" class="m-effect-btn" data-effect="7" data-on="1" style="background:#22c55e; color:#052e16; padding:6px 10px;">効果7 (窓枠): ON</button>
@@ -687,12 +693,11 @@
           <button id="m-effect-9" class="m-effect-btn" data-effect="9" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果9 (窓枠off-axis): OFF</button>
           <button id="m-effect-11" class="m-effect-btn" data-effect="11" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果11 (街並み色伝播): OFF</button>
           <button id="m-effect-12" class="m-effect-btn" data-effect="12" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果12 (窓枠スケルトン): OFF</button>
-          <button id="m-effect-13" class="m-effect-btn" data-effect="13" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果13 (default 室内): OFF</button>
+          <button id="m-effect-13" class="m-effect-btn" data-effect="13" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果13 (壁): OFF</button>
           <button id="m-effect-14" class="m-effect-btn" data-effect="14" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果14 (昼光照明): OFF</button>
           <button id="m-effect-15" class="m-effect-btn" data-effect="15" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果15 (情報空間360): OFF</button>
           <button id="m-effect-16" class="m-effect-btn" data-effect="16" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果16 (固定立方体): OFF</button>
           <button id="m-effect-17" class="m-effect-btn" data-effect="17" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果17 (動画立方体): OFF</button>
-          <button id="m-effect-18" class="m-effect-btn" data-effect="18" data-on="0" style="background:#475569; color:white; padding:6px 10px;">効果18 (球体ワールド): OFF</button>
         </div>
       </div>
     </details>

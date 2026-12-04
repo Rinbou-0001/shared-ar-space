@@ -38,25 +38,31 @@
   const clients = new Map();
 
   // 検証トグル (master パネルと同一の `effectState` イベントで全クライアント同期)
-  const EFFECT_DEFS = [
-    { n: 1, label: '効果1' },
-    { n: 2, label: '効果2 (スマホ UI)' },
-    { n: 3, label: '効果3 (影)' },
-    { n: 4, label: '効果4 (魚)' },
-    { n: 5, label: '効果5 (テーマ)' },
-    { n: 6, label: '効果6' },
-    { n: 7, label: '効果7 (窓枠)' },
-    { n: 8, label: '効果8' },
-    { n: 9, label: '効果9 (窓枠off-axis)' },
-    { n: 11, label: '効果11 (街並み色伝播)' },
-    { n: 12, label: '効果12 (窓枠スケルトン)' },
-    { n: 13, label: '効果13 (default 室内)' },
-    { n: 14, label: '効果14 (昼光照明)' },
-    { n: 15, label: '効果15 (情報空間360)' },
-    { n: 16, label: '効果16 (固定立方体)' },
-    { n: 17, label: '効果17 (動画立方体)' },
-    { n: 18, label: '効果18 (球体ワールド)' },
-  ];
+  // EFFECT_DEFS を 2 セクション化: 球体効果 / 平面床効果
+  //   各効果は所属モードが ON の時のみ機能する (平面効果はほぼすべての既存効果、球体効果は将来追加)
+  const EFFECT_DEFS = {
+    sphere: [
+      // 現時点では該当なし (将来の球体ワールド固有効果用枠)
+    ],
+    plane: [
+      { n: 1, label: '効果1' },
+      { n: 2, label: '効果2 (スマホ UI)' },
+      { n: 3, label: '効果3 (影)' },
+      { n: 4, label: '効果4 (魚)' },
+      { n: 5, label: '効果5 (テーマ)' },
+      { n: 6, label: '効果6' },
+      { n: 7, label: '効果7 (窓枠)' },
+      { n: 8, label: '効果8' },
+      { n: 9, label: '効果9 (窓枠off-axis)' },
+      { n: 11, label: '効果11 (街並み色伝播)' },
+      { n: 12, label: '効果12 (窓枠スケルトン)' },
+      { n: 13, label: '効果13 (壁)' },
+      { n: 14, label: '効果14 (昼光照明)' },
+      { n: 15, label: '効果15 (情報空間360)' },
+      { n: 16, label: '効果16 (固定立方体)' },
+      { n: 17, label: '効果17 (動画立方体)' },
+    ],
+  };
   const effectStates = {};   // id → { entryTag, display:{width,height}, customTags:[], snapFace, pos:{x,y,z} }
   let activeFaceLabel = 'A';
   let hoverClientId = null;
@@ -767,6 +773,20 @@
       effectStates[data.effect] = !!data.on;
       renderEffectToggles();
     });
+    // シーンモード受信 — ラジオ UI 同期
+    socket.on('sceneMode', (data) => {
+      const m = (typeof data === 'string') ? data : (data && data.mode);
+      if (m !== 'sphere' && m !== 'plane') return;
+      const sphR = document.getElementById('sm-sphere');
+      const plnR = document.getElementById('sm-plane');
+      if (sphR) sphR.checked = (m === 'sphere');
+      if (plnR) plnR.checked = (m === 'plane');
+    });
+    // ラジオ選択イベント → サーバーに emit
+    const sphR = document.getElementById('sm-sphere');
+    const plnR = document.getElementById('sm-plane');
+    if (sphR) sphR.addEventListener('change', () => { if (sphR.checked && socket && socket.connected) socket.emit('sceneMode', 'sphere'); });
+    if (plnR) plnR.addEventListener('change', () => { if (plnR.checked && socket && socket.connected) socket.emit('sceneMode', 'plane'); });
   }
 
   // ===== 検証トグル =====
@@ -776,13 +796,20 @@
   function renderEffectToggles() {
     const list = document.getElementById('effect-list');
     if (!list) return;
-    list.innerHTML = EFFECT_DEFS.map((def) => {
-      const on = !!effectStates[def.n];
-      return `<button type="button" class="effect-btn ${on ? 'on' : 'off'}" data-effect="${def.n}">
-        <span class="elab">${def.label}</span>
-        <span class="eval">${on ? 'ON' : 'OFF'}</span>
-      </button>`;
-    }).join('');
+    const renderGroup = (title, items) => {
+      const header = '<div style="color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:0.5px; margin:8px 0 4px 0;">' + title + '</div>';
+      if (!items || items.length === 0) {
+        return header + '<div style="color:var(--muted); font-size:11px; padding:4px 0;">(現時点なし)</div>';
+      }
+      return header + items.map((def) => {
+        const on = !!effectStates[def.n];
+        return `<button type="button" class="effect-btn ${on ? 'on' : 'off'}" data-effect="${def.n}">
+          <span class="elab">${def.label}</span>
+          <span class="eval">${on ? 'ON' : 'OFF'}</span>
+        </button>`;
+      }).join('');
+    };
+    list.innerHTML = renderGroup('球体効果', EFFECT_DEFS.sphere) + renderGroup('平面床効果', EFFECT_DEFS.plane);
     if (!_effectListenerAttached) {
       list.addEventListener('click', (ev) => {
         // 子ボタンまで遡って data-effect を拾う (span クリック対応)
