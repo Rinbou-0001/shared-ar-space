@@ -2658,6 +2658,15 @@
       let meshes = [], disposed = false;
       // options.wave が指定されていれば PulseWave を branch material に attach
       const pulse = options.wave ? _attachPulseWave(material, options.wave) : null;
+      // Q2: comments/replies 構造 (/youtube 連動用、コメント = 初期枝、返信 = 枝先分岐)
+      const treeData = { comments: [], replies: new Map() };   // comments: [{id, seed}], replies: Map<parentId, [{id, seed}]>
+      const MAX_COMMENTS = 50, MAX_REPLIES_PER_COMMENT = 20;
+      function _strHash(s) {
+        s = String(s || '');
+        let h = 2166136261 >>> 0;
+        for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+        return h;
+      }
       function rebuild() {
         if (disposed) return;
         for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
@@ -2666,31 +2675,75 @@
         if (pulse) pulse.setHeight(h);
         const segments = [], tips = [];
         const vec = (x, y, z) => new THREE.Vector3(x, y, z);
-        function branch(a, d, len, rad, depth, seed) {
-          const b = a.clone().addScaledVector(d, len); segments.push({ a, b, r: rad });
-          if (depth >= 1 + Math.floor(B * 3.99) || len < 0.14) { tips.push(b); return; }
-          const n = 2 + Math.floor(B * 1.99);
-          const u = new THREE.Vector3().crossVectors(d, Math.abs(d.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
-          const v = new THREE.Vector3().crossVectors(d, u).normalize();
-          for (let i = 0; i < n; i++) {
-            const phase = i * 2 * Math.PI / n + rand(seed) * 2 * Math.PI;
-            const theta = angle * (0.7 + rand(seed + i + 2) * 0.5);
-            const side = u.clone().multiplyScalar(Math.cos(phase)).addScaledVector(v, Math.sin(phase));
-            const dir = d.clone().multiplyScalar(Math.cos(theta)).addScaledVector(side, Math.sin(theta)).normalize();
-            branch(b, dir, len * (0.55 + rand(seed + i) * 0.13), rad * 0.53, depth + 1, seed * 5 + i + 1);
-          }
-        }
+        // Trunk
         segments.push({ a: vec(0, 0, 0), b: vec(0, h, 0), r });
-        const count = Math.floor(B * 10);
-        for (let i = 0; i < count; i++) {
-          const level = (i + 0.8) / (count + 0.8), az = i * 2.39996;
-          branch(
-            vec(0, h * (0.24 + 0.72 * level), 0),
-            vec(Math.cos(az) * Math.sin(angle), Math.cos(angle), Math.sin(az) * Math.sin(angle)).normalize(),
-            (1.1 + 1.9 * A) * (1 - level * 0.45),
-            r * 0.42 * (1 - level * 0.4),
-            1, i + 11
-          );
+        // Q2 新実装: comments[] が有ればそれを使う、無ければ従来の branching 値 fallback
+        const comments = treeData.comments;
+        if (comments.length > 0) {
+          // === 新ロジック: コメント毎に初期枝、返信毎に枝先分岐 ===
+          const N = comments.length;
+          const denom = Math.max(5, N);   // 密度調整 (少数でも極端に level=1 にしない)
+          for (let i = 0; i < N; i++) {
+            const c = comments[i];
+            const sN = c.seed >>> 0;
+            const level = (i + 0.8) / (denom + 0.8);
+            const startY = h * (0.24 + 0.72 * level);
+            const az = (sN % 10000) / 10000 * Math.PI * 2;
+            const dir = vec(Math.cos(az) * Math.sin(angle), Math.cos(angle), Math.sin(az) * Math.sin(angle)).normalize();
+            const len = (1.1 + 1.9 * A) * (1 - level * 0.45);
+            const rad = r * 0.42 * (1 - level * 0.4);
+            const start = vec(0, startY, 0);
+            const end = start.clone().addScaledVector(dir, len);
+            segments.push({ a: start, b: end, r: rad });
+            // Replies: tip から分岐 (親枝のサイズ同比 Q2-C=a で 55% 縮小)
+            const replyList = treeData.replies.get(c.id) || [];
+            if (replyList.length === 0) {
+              tips.push(end);
+            } else {
+              const u = new THREE.Vector3().crossVectors(dir, Math.abs(dir.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
+              const v = new THREE.Vector3().crossVectors(dir, u).normalize();
+              for (let j = 0; j < replyList.length; j++) {
+                const rep = replyList[j];
+                const rS = rep.seed >>> 0;
+                const phase = (rS % 10000) / 10000 * Math.PI * 2;
+                const theta = angle * (0.7 + ((rS >> 12) % 100) / 100 * 0.5);
+                const side = u.clone().multiplyScalar(Math.cos(phase)).addScaledVector(v, Math.sin(phase));
+                const subDir = dir.clone().multiplyScalar(Math.cos(theta)).addScaledVector(side, Math.sin(theta)).normalize();
+                const subLen = len * 0.55;
+                const subRad = rad * 0.53;
+                const subEnd = end.clone().addScaledVector(subDir, subLen);
+                segments.push({ a: end, b: subEnd, r: subRad });
+                tips.push(subEnd);
+              }
+            }
+          }
+        } else {
+          // === 旧 fallback: branching 値ベース (固定 30 本 tree 用) ===
+          function branch(a, d, len, rad, depth, seed) {
+            const b = a.clone().addScaledVector(d, len); segments.push({ a, b, r: rad });
+            if (depth >= 1 + Math.floor(B * 3.99) || len < 0.14) { tips.push(b); return; }
+            const n = 2 + Math.floor(B * 1.99);
+            const u = new THREE.Vector3().crossVectors(d, Math.abs(d.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
+            const v = new THREE.Vector3().crossVectors(d, u).normalize();
+            for (let i = 0; i < n; i++) {
+              const phase = i * 2 * Math.PI / n + rand(seed) * 2 * Math.PI;
+              const theta = angle * (0.7 + rand(seed + i + 2) * 0.5);
+              const side = u.clone().multiplyScalar(Math.cos(phase)).addScaledVector(v, Math.sin(phase));
+              const dir = d.clone().multiplyScalar(Math.cos(theta)).addScaledVector(side, Math.sin(theta)).normalize();
+              branch(b, dir, len * (0.55 + rand(seed + i) * 0.13), rad * 0.53, depth + 1, seed * 5 + i + 1);
+            }
+          }
+          const count = Math.floor(B * 10);
+          for (let i = 0; i < count; i++) {
+            const level = (i + 0.8) / (count + 0.8), az = i * 2.39996;
+            branch(
+              vec(0, h * (0.24 + 0.72 * level), 0),
+              vec(Math.cos(az) * Math.sin(angle), Math.cos(angle), Math.sin(az) * Math.sin(angle)).normalize(),
+              (1.1 + 1.9 * A) * (1 - level * 0.45),
+              r * 0.42 * (1 - level * 0.4),
+              1, i + 11
+            );
+          }
         }
         const transforms = [];
         for (const s of segments) {
@@ -2728,6 +2781,38 @@
         cfg.branching = clamp(branching, 0, 200);
         rebuild();
       }
+      // Q2: /youtube コメント → 初期枝追加 (最大 50)
+      function addComment(id) {
+        if (disposed) return false;
+        if (!id) return false;
+        if (treeData.comments.length >= MAX_COMMENTS) return false;
+        if (treeData.comments.find((c) => c.id === id)) return false;    // dedupe
+        treeData.comments.push({ id: String(id), seed: _strHash(id) });
+        rebuild();
+        return true;
+      }
+      // Q2: /youtube 返信 → 既存コメント枝の tip に分岐 (最大 20/親)
+      //   parentId: 親コメントの id、見つからなければ orphan (スキップ)
+      function addReply(replyId, parentId) {
+        if (disposed) return false;
+        if (!replyId || !parentId) return false;
+        if (!treeData.comments.find((c) => c.id === parentId)) return false;   // orphan
+        let list = treeData.replies.get(parentId);
+        if (!list) { list = []; treeData.replies.set(parentId, list); }
+        if (list.length >= MAX_REPLIES_PER_COMMENT) return false;
+        if (list.find((r) => r.id === replyId)) return false;
+        list.push({ id: String(replyId), seed: _strHash(replyId) });
+        rebuild();
+        return true;
+      }
+      function clearComments() {
+        if (disposed) return;
+        treeData.comments = [];
+        treeData.replies = new Map();
+        rebuild();
+      }
+      function getCommentCount() { return treeData.comments.length; }
+      function getReplyCount(parentId) { return (treeData.replies.get(parentId) || []).length; }
       function setOptions(next) {
         if (disposed) return;
         Object.assign(cfg, next || {});
@@ -2751,6 +2836,9 @@
         pause: pulse ? pulse.pause : (() => {}),
         stop: pulse ? pulse.stop : (() => {}),
         setPulseOptions: pulse ? pulse.setOptions : (() => {}),
+        // Q2: /youtube 連動 API
+        addComment, addReply, clearComments,
+        getCommentCount, getReplyCount,
       };
     }
 
@@ -2907,6 +2995,7 @@
         //   sphereR を渡すと vertex shader が球面上に射影 + fragment で連続輪 (グリッド解除)
         const ripple = _createRippleRing({
           maxRadius: 3, speed: 5, width: 0.3, color: 0xa8d8ff,
+          interval: 1.14,          // Q1: Pulse 周期 (speed=2.6) に合わせる: 1 / (0.3375 * 2.6) ≈ 1.14s
           sphereR: _sphWorld.R,    // 球体半径を渡す → 球面投影モード有効化
         });
         ripple.mesh.name = 'sph-vt-ripple-' + i;
@@ -3011,10 +3100,13 @@
         } catch (_) {}
       }
       if (target.handle && target.handle.play) {
-        target.handle.play();
-        // Feature 4: ripple 可視化 + 色更新
+        // Q1-β: play 時に Pulse の uTime を 0 リセット (ripple と帯発生タイミング同期)
+        try { if (target.handle.stop) target.handle.stop(); } catch (_) {}   // uTime=0 + pwEnabled=0
+        target.handle.play();                                                // pwEnabled=1 で再開
+        // Feature 4: ripple 可視化 + 色更新 + uTime=0 リセット
         if (target.ripple && target.ripple.mesh) {
           target.ripple.mesh.visible = true;
+          target.ripple.material.uniforms.uTime.value = 0;                   // Q1-β: ripple uTime リセット
           if (typeof window.__radialColorFromVideoId === 'function') {
             try {
               const c = window.__radialColorFromVideoId(videoId);
@@ -3022,7 +3114,7 @@
             } catch (_) {}
           }
         }
-        if (typeof log === 'function') log('[sph-vt] pulse play vid=' + videoId + ' treeId=' + (target.treeId||'(none)'), 'ok');
+        if (typeof log === 'function') log('[sph-vt] pulse+ripple play vid=' + videoId + ' treeId=' + (target.treeId||'(none)') + ' (uTime reset)', 'ok');
       }
     };
     window.__sphVideoTreePauseById = function(videoId) {
@@ -3047,10 +3139,56 @@
       }
     };
 
-    // Feature 1+2: videoId で tree を特定して branching を +1 (rebuild は debounce)
-    //   コメント・返信いずれも同じ経路で呼ばれる (Q2-A=b 簡易統合)
-    let _sphVtCommentTimers = new Map();   // videoId → timer (debounce)
-    window.__sphVideoTreeBranchAdd = function(videoId) {
+    // Q2 本格実装: treeId で tree を特定して addComment / addReply 呼出
+    //   旧 __sphVideoTreeBranchAdd は廃止 (branching++ ロジック完全撤去)
+    window.__sphVideoTreeAddComment = function(treeId, commentId) {
+      if (window.__sceneMode !== 'sphere') {
+        if (typeof log === 'function') log('[sph-vt-cm] skip: sceneMode=' + window.__sceneMode, 'warn');
+        return;
+      }
+      if (!treeId || !commentId) {
+        if (typeof log === 'function') log('[sph-vt-cm] skip: treeId/commentId empty', 'warn');
+        return;
+      }
+      const target = _sphVideoTrees.find(t => t.treeId === treeId && t.state !== 'free');
+      if (!target) {
+        if (typeof log === 'function') log('[sph-vt-cm] skip: tree not found treeId=' + treeId, 'warn');
+        return;
+      }
+      try {
+        const added = target.handle.addComment(commentId);
+        if (typeof log === 'function') log('[sph-vt-cm] ' + (added ? 'added' : 'skipped (dup/max)') + ' treeId=' + treeId + ' cid=' + commentId + ' total=' + target.handle.getCommentCount(), 'ok');
+      } catch (err) {
+        if (typeof log === 'function') log('[sph-vt-cm] addComment err: ' + err.message, 'err');
+      }
+    };
+    window.__sphVideoTreeAddReply = function(treeId, parentCommentId, replyId) {
+      if (window.__sceneMode !== 'sphere') {
+        if (typeof log === 'function') log('[sph-vt-rp] skip: sceneMode=' + window.__sceneMode, 'warn');
+        return;
+      }
+      if (!treeId || !parentCommentId || !replyId) {
+        if (typeof log === 'function') log('[sph-vt-rp] skip: empty args', 'warn');
+        return;
+      }
+      const target = _sphVideoTrees.find(t => t.treeId === treeId && t.state !== 'free');
+      if (!target) {
+        if (typeof log === 'function') log('[sph-vt-rp] skip: tree not found treeId=' + treeId, 'warn');
+        return;
+      }
+      try {
+        const added = target.handle.addReply(replyId, parentCommentId);
+        if (typeof log === 'function') log('[sph-vt-rp] ' + (added ? 'added' : 'skipped (orphan/dup/max)') + ' treeId=' + treeId + ' rid=' + replyId + ' parent=' + parentCommentId, 'ok');
+      } catch (err) {
+        if (typeof log === 'function') log('[sph-vt-rp] addReply err: ' + err.message, 'err');
+      }
+    };
+    // 旧 API 互換: branching++ は no-op (呼出があってもエラー無し)
+    window.__sphVideoTreeBranchAdd = function(_videoId) { /* deprecated — use AddComment/AddReply */ };
+
+    // (旧) videoId で tree を特定して branching を +1 (互換スタブは上で no-op)
+    let _sphVtCommentTimers = new Map();   // 未使用 (旧 debounce timer)
+    const _legacy_BranchAdd = function(videoId) {
       if (window.__sceneMode !== 'sphere') {
         if (typeof log === 'function') log('[sph-vt-branch] skip: sceneMode=' + window.__sceneMode + ' (not sphere) vid=' + videoId, 'warn');
         return;
@@ -10128,13 +10266,21 @@
               window.__sphVideoTreePauseById(vid);
             }
           } else if (act === 'yt-comment') {
-            // Feature 1+2: /youtube のコメント/返信 → 該当 videoId の tree の branching++
-            const vid = (typeof data.target === 'string') ? data.target : '';
-            log('[yt-comment-recv] vid=' + vid + ' sceneMode=' + window.__sceneMode, 'ok');
-            if (vid && typeof window.__sphVideoTreeBranchAdd === 'function') {
-              window.__sphVideoTreeBranchAdd(vid);
-            } else {
-              log('[yt-comment-recv] skip: vid empty or handler missing (handler=' + (typeof window.__sphVideoTreeBranchAdd) + ')', 'warn');
+            // Q2: サーバー付与の treeId + commentId で tree.addComment 呼出
+            const treeId = (typeof data.treeId === 'string') ? data.treeId : '';
+            const cid = (typeof data.commentId === 'string') ? data.commentId : '';
+            log('[yt-comment-recv] treeId=' + treeId + ' cid=' + cid + ' sceneMode=' + window.__sceneMode, 'ok');
+            if (treeId && cid && typeof window.__sphVideoTreeAddComment === 'function') {
+              window.__sphVideoTreeAddComment(treeId, cid);
+            }
+          } else if (act === 'yt-reply') {
+            // Q2: サーバー付与の treeId + replyId + parent で tree.addReply 呼出
+            const treeId = (typeof data.treeId === 'string') ? data.treeId : '';
+            const rid = (typeof data.replyId === 'string') ? data.replyId : '';
+            const parent = (typeof data.parent === 'string') ? data.parent : '';
+            log('[yt-reply-recv] treeId=' + treeId + ' rid=' + rid + ' parent=' + parent, 'ok');
+            if (treeId && rid && parent && typeof window.__sphVideoTreeAddReply === 'function') {
+              window.__sphVideoTreeAddReply(treeId, parent, rid);
             }
           } else if (act === 'channel-subscribe') {
             // チャンネル登録 (新規 ON) → 原点から orange radial wave

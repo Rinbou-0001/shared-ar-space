@@ -301,6 +301,7 @@ io.on('connection', (socket) => {
   socket.emit('styleConfig', styleConfig);
   socket.emit('sceneMode', sceneMode);
   // 既存の動的 TreeVoxel を resync (新規接続時に全ツリーを個別送信)
+  //   + 各 tree の comments / replies 履歴も個別に送信 (Q2-E=a)
   for (const [, entry] of activeTrees) {
     socket.emit('siteAction', {
       clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
@@ -308,6 +309,28 @@ io.on('connection', (socket) => {
       nx: entry.nx, ny: entry.ny, nz: entry.nz,
       growth: entry.growth, branching: entry.branching,
     });
+    // Q2: comments 順に resync
+    if (Array.isArray(entry.comments)) {
+      for (const c of entry.comments) {
+        socket.emit('siteAction', {
+          clientId: 'server', site: 'server', action: 'yt-comment',
+          t: Date.now(), treeId: entry.treeId, commentId: c.id,
+        });
+      }
+    }
+    // Q2: replies 順に resync (親 → 子)
+    if (entry.replies && typeof entry.replies === 'object') {
+      for (const parentId in entry.replies) {
+        const list = entry.replies[parentId];
+        if (!Array.isArray(list)) continue;
+        for (const r of list) {
+          socket.emit('siteAction', {
+            clientId: 'server', site: 'server', action: 'yt-reply',
+            t: Date.now(), treeId: entry.treeId, replyId: r.id, parent: parentId,
+          });
+        }
+      }
+    }
   }
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
   if (sprayHistory.length > 0) {
@@ -725,8 +748,8 @@ io.on('connection', (socket) => {
     'video-play-state',
     // Pulse パラメータ変更 (STYLE 連動)
     'tree-pulse-opts',
-    // Feature 1+2: /youtube コメント/返信 → 該当 videoId の tree の branching ++
-    'yt-comment'
+    // Feature 1+2: /youtube コメント/返信 → 該当 videoId の tree の構造追加
+    'yt-comment', 'yt-reply'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -756,6 +779,10 @@ io.on('connection', (socket) => {
     if (typeof data.branching === 'number' && isFinite(data.branching)) relayed.branching = Math.max(0, Math.min(200, data.branching));
     if (typeof data.treeId === 'string' && data.treeId.length <= 64) relayed.treeId = data.treeId;
     if (typeof data.playing === 'boolean') relayed.playing = data.playing;
+    // Q2: /youtube コメント/返信 ID + 親 ID
+    if (typeof data.commentId === 'string' && data.commentId.length <= 80) relayed.commentId = data.commentId;
+    if (typeof data.replyId === 'string' && data.replyId.length <= 80) relayed.replyId = data.replyId;
+    if (typeof data.parent === 'string' && data.parent.length <= 80) relayed.parent = data.parent;
     // info360-post 用 payload (ライブ投稿の JSON オブジェクト、長さ制限付き)
     if (data.payload && typeof data.payload === 'object') {
       try {
@@ -795,6 +822,7 @@ io.on('connection', (socket) => {
         const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
         activeTrees.set(socket.id, {
           treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 15,
+          comments: [], replies: {},   // Q2: comment / reply 履歴
         });
         const spawnPayload = {
           clientId: 'server',
@@ -807,6 +835,40 @@ io.on('connection', (socket) => {
         io.emit('siteAction', spawnPayload);   // 全員に送信 (/youtube 発起者含む)
         console.log('[tree-spawn] id=' + treeId + ' n=(' + rot.nx.toFixed(2) + ',' + rot.ny.toFixed(2) + ',' + rot.nz.toFixed(2) + ') base=' + (u.entryTag || u.role) + ' owner=' + socket.id.slice(0,6));
       } catch (err) { console.log('[tree-spawn] err:', err.message); }
+    }
+    // Q2: /youtube yt-comment → 該当 /youtube ソケットの tree に comment 記録 + treeId 添付再 broadcast
+    if (data.action === 'yt-comment') {
+      const entry = activeTrees.get(socket.id);
+      if (entry && data.commentId) {
+        if (entry.comments.length < 50 && !entry.comments.find((c) => c.id === data.commentId)) {
+          entry.comments.push({ id: data.commentId });
+        }
+        io.emit('siteAction', {
+          clientId: 'server', site: 'server', action: 'yt-comment',
+          t: Date.now(), treeId: entry.treeId, commentId: data.commentId, target: data.target,
+        });
+        console.log('[yt-comment] tree=' + entry.treeId + ' cid=' + data.commentId + ' total=' + entry.comments.length);
+      }
+    }
+    // Q2: /youtube yt-reply → 親コメントの replies 配列に追加 + treeId 添付再 broadcast
+    if (data.action === 'yt-reply') {
+      const entry = activeTrees.get(socket.id);
+      if (entry && data.replyId && data.parent) {
+        const parentOk = entry.comments.find((c) => c.id === data.parent);
+        if (parentOk) {
+          const list = entry.replies[data.parent] || (entry.replies[data.parent] = []);
+          if (list.length < 20 && !list.find((r) => r.id === data.replyId)) {
+            list.push({ id: data.replyId });
+          }
+          io.emit('siteAction', {
+            clientId: 'server', site: 'server', action: 'yt-reply',
+            t: Date.now(), treeId: entry.treeId, replyId: data.replyId, parent: data.parent, target: data.target,
+          });
+          console.log('[yt-reply] tree=' + entry.treeId + ' rid=' + data.replyId + ' parent=' + data.parent + ' totalRep=' + list.length);
+        } else {
+          console.log('[yt-reply] orphan: parent=' + data.parent + ' not in comments');
+        }
+      }
     }
   });
 

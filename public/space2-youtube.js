@@ -420,10 +420,17 @@
         const text = (input && input.value || '').trim();
         if (!text) return;
         const vid = isYt ? (f.getAttribute('data-yt-comment') || '') : (f.getAttribute('data-comment') || '');
-        // Feature 1+2: 球体モード tree branching++ 用に yt-comment 発火 (返信も含めて常に emit)
+        // Q2: parent 有り → yt-reply (返信、既存コメント枝の tip に分岐)
+        //     parent 無し → yt-comment (新規コメント、root から初期枝追加)
         if (vid) {
-          emitSiteAction({ action: 'yt-comment', target: vid });
-          log('[yt-comment] vid=' + vid.slice(0, 12) + (parent ? ' (reply)' : ''));
+          const uniqId = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+          if (parent) {
+            emitSiteAction({ action: 'yt-reply', target: vid, parent: parent, replyId: 'r-' + uniqId });
+            log('[yt-reply] vid=' + vid.slice(0, 12) + ' parent=' + parent.slice(0, 12));
+          } else {
+            emitSiteAction({ action: 'yt-comment', target: vid, commentId: 'c-' + uniqId });
+            log('[yt-comment] vid=' + vid.slice(0, 12));
+          }
         }
         // INFO360 送信は従来通り返信を除外
         if (parent) {
