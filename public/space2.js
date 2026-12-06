@@ -2086,8 +2086,12 @@
       const interval  = (typeof o.interval === 'number')  ? o.interval  : 2.0;
       const bandMat   = o.bandMat || null;    // BandWave 材質 (色同期用、省略時は固定色)
       const defColor  = (typeof o.color === 'number') ? o.color : 0x9c9c16;
-      const size = maxRadius * 2 + 2;         // 床面サイズ (余裕含めて 32m 四方)
-      const geom = new THREE.PlaneGeometry(size, size);
+      const sphereR   = (typeof o.sphereR === 'number') ? o.sphereR : 0;    // > 0 なら球面投影モード (グリッド解除 + 球面に沿う輪)
+      const useSphere = sphereR > 0;
+      const size = maxRadius * 2 + 2;
+      // 球面投影モード時は 32×32 subdivision (湾曲表現のため高密度 vertex)
+      const seg = useSphere ? 32 : 1;
+      const geom = new THREE.PlaneGeometry(size, size, seg, seg);
       const mat = new THREE.ShaderMaterial({
         uniforms: {
           uTime:      { value: 0 },
@@ -2096,15 +2100,27 @@
           uWidth:     { value: width },
           uInterval:  { value: interval },
           uMaxRadius: { value: maxRadius },
+          uSphereR:   { value: sphereR },
+          uUseSphere: { value: useSphere ? 1.0 : 0.0 },
         },
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
         vertexShader: [
           'varying vec2 vLocal;',
+          'uniform float uSphereR;',
+          'uniform float uUseSphere;',
           'void main() {',
-          '  vLocal = position.xy;',             // Plane は XY 平面、rotate 前のローカル座標
-          '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+          '  vLocal = position.xy;',
+          '  if (uUseSphere > 0.5) {',
+          // 球面投影: world 座標を原点から球面 (R + 0.02) に射影
+          '    vec4 wp = modelMatrix * vec4(position, 1.0);',
+          '    vec3 dir = normalize(wp.xyz);',
+          '    vec3 proj = dir * (uSphereR + 0.02);',
+          '    gl_Position = projectionMatrix * viewMatrix * vec4(proj, 1.0);',
+          '  } else {',
+          '    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+          '  }',
           '}',
         ].join('\n'),
         fragmentShader: [
@@ -2114,13 +2130,20 @@
           'uniform float uWidth;',
           'uniform float uInterval;',
           'uniform float uMaxRadius;',
+          'uniform float uUseSphere;',
           'varying vec2 vLocal;',
           'void main() {',
-          '  vec2 cellCenter = floor(vLocal) + vec2(0.5);',   // セル中心へ量子化 (1m グリッド)
-          '  float dist = length(cellCenter);',
+          // 球面モード: 連続距離 (グリッド解除で滑らかな輪)
+          // 平面モード: 既存のセル量子化 (1m グリッド)
+          '  vec2 ref;',
+          '  if (uUseSphere > 0.5) {',
+          '    ref = vLocal;',
+          '  } else {',
+          '    ref = floor(vLocal) + vec2(0.5);',
+          '  }',
+          '  float dist = length(ref);',
           '  float best = 0.0;',
           '  float now = uTime;',
-          // 4 本の波紋を同時追跡 (uInterval ごとに新規発生)
           '  for (int i = 0; i < 4; i++) {',
           '    float birth = floor(now / uInterval) * uInterval - float(i) * uInterval;',
           '    float age = now - birth;',
@@ -2137,12 +2160,13 @@
         ].join('\n'),
       });
       const mesh = new THREE.Mesh(geom, mat);
-      mesh.rotation.x = -Math.PI / 2;           // Plane を床面に寝かせる
-      mesh.renderOrder = 11;                    // BandWave (10) より後
+      // 球面モード時は rotation.x は不要 (sphere projection が vertex 位置を決める)
+      //   逆に rotation を 0 にすると plane は XY に残るが、uUseSphere=1 の vertex shader が正しく補正する
+      if (!useSphere) mesh.rotation.x = -Math.PI / 2;
+      mesh.renderOrder = 11;
       mesh.name = 'ripple-ring';
       function update(dt) {
         mat.uniforms.uTime.value += dt;
-        // BandWave 色と同期 (bandMat 指定時のみ)
         if (bandMat && bandMat.uniforms && bandMat.uniforms.uColor) {
           mat.uniforms.uColor.value.copy(bandMat.uniforms.uColor.value);
         }
@@ -2776,7 +2800,7 @@
       _sphWorld.hemi = hemi; _sphWorld.sun = sun;
       // Feature 3: 星空 (THREE.Points, 200 個、独立 phase、球面 r=50 上にランダム分布)
       //   球体モード ON 時のみ可視 (sph-* prefix で _sphIsOwn 対象 → scene 退避対象外)
-      const STAR_COUNT = 200, STAR_R = 50;
+      const STAR_COUNT = 1000, STAR_R = 50;
       const starGeo = new THREE.BufferGeometry();
       const starPos = new Float32Array(STAR_COUNT * 3);
       const starPhase = new Float32Array(STAR_COUNT);
@@ -2879,10 +2903,13 @@
         g.visible = false;
         g.scale.setScalar(0);
         scene.add(g);
-        // Feature 4: tree 下部の ripple (半径 3m、球面接線に貼付け、videoId 色連動)
-        const ripple = _createRippleRing({ maxRadius: 3, speed: 5, width: 0.3, color: 0xa8d8ff });
+        // Feature 4: tree 下部の ripple (半径 3m、球面投影モード = 輪が球面に沿って広がる)
+        //   sphereR を渡すと vertex shader が球面上に射影 + fragment で連続輪 (グリッド解除)
+        const ripple = _createRippleRing({
+          maxRadius: 3, speed: 5, width: 0.3, color: 0xa8d8ff,
+          sphereR: _sphWorld.R,    // 球体半径を渡す → 球面投影モード有効化
+        });
         ripple.mesh.name = 'sph-vt-ripple-' + i;
-        ripple.mesh.rotation.set(0, 0, 0);     // 既定の -PI/2 回転を解除
         ripple.mesh.renderOrder = 12;
         ripple.mesh.visible = false;
         scene.add(ripple.mesh);
@@ -3024,15 +3051,31 @@
     //   コメント・返信いずれも同じ経路で呼ばれる (Q2-A=b 簡易統合)
     let _sphVtCommentTimers = new Map();   // videoId → timer (debounce)
     window.__sphVideoTreeBranchAdd = function(videoId) {
-      if (window.__sceneMode !== 'sphere' || !videoId) return;
+      if (window.__sceneMode !== 'sphere') {
+        if (typeof log === 'function') log('[sph-vt-branch] skip: sceneMode=' + window.__sceneMode + ' (not sphere) vid=' + videoId, 'warn');
+        return;
+      }
+      if (!videoId) {
+        if (typeof log === 'function') log('[sph-vt-branch] skip: videoId empty', 'warn');
+        return;
+      }
       let target = _sphVideoTrees.find(t => t.videoId === videoId && t.state !== 'free');
       // 遅延紐付け: 未割当なら最新 active を候補に
       if (!target) {
         const actives = _sphVideoTrees.filter(t => t.state !== 'free');
-        if (actives.length === 0) return;
+        if (actives.length === 0) {
+          if (typeof log === 'function') {
+            const states = _sphVideoTrees.map((t,i) => i + ':' + t.state).join(',');
+            log('[sph-vt-branch] skip: no active tree in pool vid=' + videoId + ' pool=[' + states + ']', 'warn');
+          }
+          return;
+        }
         actives.sort((a, b) => b.birthT - a.birthT);
         target = actives[0];
         target.videoId = videoId;
+        if (typeof log === 'function') log('[sph-vt-branch] lazy-link vid=' + videoId + ' → treeId=' + (target.treeId || '(none)'), 'ok');
+      } else {
+        if (typeof log === 'function') log('[sph-vt-branch] exact-match vid=' + videoId + ' → treeId=' + (target.treeId || '(none)'), 'ok');
       }
       // debounce 200ms (連投コメントで rebuild 連発を回避)
       const prev = _sphVtCommentTimers.get(videoId);
@@ -3040,11 +3083,17 @@
       _sphVtCommentTimers.set(videoId, setTimeout(() => {
         _sphVtCommentTimers.delete(videoId);
         try {
+          if (!target.handle || typeof target.handle.getValues !== 'function') {
+            if (typeof log === 'function') log('[sph-vt-branch] skip: target.handle invalid vid=' + videoId, 'err');
+            return;
+          }
           const cur = target.handle.getValues();
           const newBranching = Math.min(200, (cur.branching || 15) + 1);
           target.handle.setValues(cur.growth, newBranching);
-          if (typeof log === 'function') log('[sph-vt] branching++ vid=' + videoId + ' → ' + newBranching, 'ok');
-        } catch (_) {}
+          if (typeof log === 'function') log('[sph-vt-branch] setValues OK vid=' + videoId + ' branching: ' + cur.branching + ' → ' + newBranching + ' (growth=' + cur.growth + ')', 'ok');
+        } catch (err) {
+          if (typeof log === 'function') log('[sph-vt-branch] setValues err: ' + err.message + ' vid=' + videoId, 'err');
+        }
       }, 200));
     };
 
@@ -10081,8 +10130,11 @@
           } else if (act === 'yt-comment') {
             // Feature 1+2: /youtube のコメント/返信 → 該当 videoId の tree の branching++
             const vid = (typeof data.target === 'string') ? data.target : '';
+            log('[yt-comment-recv] vid=' + vid + ' sceneMode=' + window.__sceneMode, 'ok');
             if (vid && typeof window.__sphVideoTreeBranchAdd === 'function') {
               window.__sphVideoTreeBranchAdd(vid);
+            } else {
+              log('[yt-comment-recv] skip: vid empty or handler missing (handler=' + (typeof window.__sphVideoTreeBranchAdd) + ')', 'warn');
             }
           } else if (act === 'channel-subscribe') {
             // チャンネル登録 (新規 ON) → 原点から orange radial wave
