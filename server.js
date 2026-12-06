@@ -170,30 +170,53 @@ const info360Config = {
 const activeTrees = new Map();
 let treeIdCounter = 0;
 
-// 球面上の normal (unit vec) をランダム回転: θ ∈ [15°, 60°] + Δ ∈ ±30°
+// 球面上の normal (unit vec) を視線方向にランダム回転: θ ∈ [20°, 40°] + Δ ∈ ±20°
 //   (Three.js なし、Rodrigues 回転公式)
-function rotateSpawnNormal(nx, ny, nz) {
-  const len = Math.sqrt(nx*nx + ny*ny + nz*nz) || 1;
-  const n = [nx/len, ny/len, nz/len];
-  // axis 選択: n と平行でない任意ベクトルとの外積
-  const refY = Math.abs(n[1]) > 0.98 ? [1,0,0] : [0,1,0];
-  // axis = cross(n, refY).normalize()
+//   x,y,z: クライアント位置 (球面上の立ち位置 → normalize で normal)
+//   qx,qy,qz,qw: クライアント quaternion (forward 算出に使用)
+//     forward = (0,0,-1).applyQuaternion(q) → 接線成分だけ取り出し、その方向に回転
+function rotateSpawnNormal(x, y, z, qx, qy, qz, qw) {
+  const nL = Math.sqrt(x*x + y*y + z*z) || 1;
+  const n = [x/nL, y/nL, z/nL];
+  // forward = (0,0,-1).applyQuaternion(q)
+  //   quat × vec 公式: v' = v + 2*cross(q.xyz, cross(q.xyz,v) + q.w*v)
+  //   v = (0,0,-1) に特化すると:
+  const f = [
+    -2 * (qx*qz + qw*qy),
+    -2 * (qy*qz - qw*qx),
+    -(1 - 2*(qx*qx + qy*qy))
+  ];
+  // forward の normal 方向成分を除去 → 接線 forward
+  const fDotN = f[0]*n[0] + f[1]*n[1] + f[2]*n[2];
+  let t = [f[0] - n[0]*fDotN, f[1] - n[1]*fDotN, f[2] - n[2]*fDotN];
+  let tL = Math.sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]);
+  // forward が normal とほぼ平行なら、fallback に worldY (または worldX)
+  if (tL < 0.01) {
+    const refY = Math.abs(n[1]) > 0.98 ? [1,0,0] : [0,1,0];
+    const d2 = refY[0]*n[0] + refY[1]*n[1] + refY[2]*n[2];
+    t = [refY[0]-n[0]*d2, refY[1]-n[1]*d2, refY[2]-n[2]*d2];
+    tL = Math.sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]) || 1;
+  }
+  const tn = [t[0]/tL, t[1]/tL, t[2]/tL];   // 接線 forward (unit)
+  // 回転軸 = cross(normal, tangentForward)
+  //   この axis 周りに n を θ 回転すると、n は tangentForward 方向へ進む
   const ax = [
-    n[1]*refY[2] - n[2]*refY[1],
-    n[2]*refY[0] - n[0]*refY[2],
-    n[0]*refY[1] - n[1]*refY[0],
+    n[1]*tn[2] - n[2]*tn[1],
+    n[2]*tn[0] - n[0]*tn[2],
+    n[0]*tn[1] - n[1]*tn[0],
   ];
   const aL = Math.sqrt(ax[0]*ax[0]+ax[1]*ax[1]+ax[2]*ax[2]) || 1;
   const a = [ax[0]/aL, ax[1]/aL, ax[2]/aL];
-  const theta = (15 + Math.random()*45) * Math.PI / 180;       // 15〜60°
-  const delta = ((Math.random()-0.5)*60) * Math.PI / 180;      // ±30°
+  // θ ∈ [20°, 40°], Δ ∈ ±20° (視界内に収まる範囲)
+  const theta = (20 + Math.random()*20) * Math.PI / 180;       // 20〜40°
+  const delta = ((Math.random()-0.5)*40) * Math.PI / 180;      // ±20°
   // Step1: n を axis 周りに theta 回転 (axis ⊥ n なので dot=0 の簡略式)
   let ct = Math.cos(theta), st = Math.sin(theta);
   const cx = a[1]*n[2] - a[2]*n[1];
   const cy = a[2]*n[0] - a[0]*n[2];
   const cz = a[0]*n[1] - a[1]*n[0];
   let r = [ n[0]*ct + cx*st, n[1]*ct + cy*st, n[2]*ct + cz*st ];
-  // Step2: 結果を n 周りに delta 回転 (Rodrigues 一般式)
+  // Step2: 結果を n 周りに delta 回転 (Rodrigues 一般式、dot != 0)
   ct = Math.cos(delta); st = Math.sin(delta);
   const dot = n[0]*r[0] + n[1]*r[1] + n[2]*r[2];
   const cx2 = n[1]*r[2] - n[2]*r[1];
@@ -756,7 +779,11 @@ io.on('connection', (socket) => {
         }
         // ランダム 1 クライアントを選択 (全視界エリア総合の代わりに、繰り返しでカバレッジ実現)
         const u = candidates[Math.floor(Math.random() * candidates.length)];
-        const rot = rotateSpawnNormal(u.x, u.y, u.z);
+        // 視線方向 (quaternion) を含めてスポーン位置を計算 — tree はユーザの視界前方に生える
+        const rot = rotateSpawnNormal(
+          u.x, u.y, u.z,
+          u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1
+        );
         treeIdCounter++;
         const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
         activeTrees.set(socket.id, {
