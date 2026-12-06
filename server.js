@@ -851,23 +851,37 @@ io.on('connection', (socket) => {
       }
     }
     // Q2: /youtube yt-reply → 親コメントの replies 配列に追加 + treeId 添付再 broadcast
+    //   親不在時: パターン一致でシードコメント (*-seed-\d+) と判定した場合のみ auto-create
+    //   (通信不良 / ID 不一致との区別を保つ。シード以外の orphan は警告ログで止める)
     if (data.action === 'yt-reply') {
       const entry = activeTrees.get(socket.id);
       if (entry && data.replyId && data.parent) {
-        const parentOk = entry.comments.find((c) => c.id === data.parent);
-        if (parentOk) {
-          const list = entry.replies[data.parent] || (entry.replies[data.parent] = []);
-          if (list.length < 20 && !list.find((r) => r.id === data.replyId)) {
-            list.push({ id: data.replyId });
+        let parentOk = entry.comments.find((c) => c.id === data.parent);
+        if (!parentOk) {
+          // シードコメント判定 (id が `-seed-\d+` で終わる)
+          const isSeed = /-seed-\d+$/.test(data.parent) || /^reply-/.test(data.parent) === false && /-r\d+$/.test(data.parent);
+          if (isSeed && entry.comments.length < 50) {
+            entry.comments.push({ id: data.parent });
+            io.emit('siteAction', {
+              clientId: 'server', site: 'server', action: 'yt-comment',
+              t: Date.now(), treeId: entry.treeId, commentId: data.parent,
+            });
+            console.log('[yt-reply] auto-created seed parent=' + data.parent + ' tree=' + entry.treeId);
+            parentOk = { id: data.parent };
+          } else {
+            console.log('[yt-reply] orphan: parent=' + data.parent + ' (not seed, skip — check for ID mismatch / network issue)');
+            return;
           }
-          io.emit('siteAction', {
-            clientId: 'server', site: 'server', action: 'yt-reply',
-            t: Date.now(), treeId: entry.treeId, replyId: data.replyId, parent: data.parent, target: data.target,
-          });
-          console.log('[yt-reply] tree=' + entry.treeId + ' rid=' + data.replyId + ' parent=' + data.parent + ' totalRep=' + list.length);
-        } else {
-          console.log('[yt-reply] orphan: parent=' + data.parent + ' not in comments');
         }
+        const list = entry.replies[data.parent] || (entry.replies[data.parent] = []);
+        if (list.length < 20 && !list.find((r) => r.id === data.replyId)) {
+          list.push({ id: data.replyId });
+        }
+        io.emit('siteAction', {
+          clientId: 'server', site: 'server', action: 'yt-reply',
+          t: Date.now(), treeId: entry.treeId, replyId: data.replyId, parent: data.parent, target: data.target,
+        });
+        console.log('[yt-reply] tree=' + entry.treeId + ' rid=' + data.replyId + ' parent=' + data.parent + ' totalRep=' + list.length);
       }
     }
   });

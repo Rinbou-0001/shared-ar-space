@@ -420,19 +420,9 @@
         const text = (input && input.value || '').trim();
         if (!text) return;
         const vid = isYt ? (f.getAttribute('data-yt-comment') || '') : (f.getAttribute('data-comment') || '');
-        // Q2: parent 有り → yt-reply (返信、既存コメント枝の tip に分岐)
-        //     parent 無し → yt-comment (新規コメント、root から初期枝追加)
-        if (vid) {
-          const uniqId = Date.now() + '-' + Math.random().toString(36).slice(2, 7);
-          if (parent) {
-            emitSiteAction({ action: 'yt-reply', target: vid, parent: parent, replyId: 'r-' + uniqId });
-            log('[yt-reply] vid=' + vid.slice(0, 12) + ' parent=' + parent.slice(0, 12));
-          } else {
-            emitSiteAction({ action: 'yt-comment', target: vid, commentId: 'c-' + uniqId });
-            log('[yt-comment] vid=' + vid.slice(0, 12));
-          }
-        }
-        // INFO360 送信は従来通り返信を除外
+        // Q2 改修: yt-comment/yt-reply の emit は v7 app.js 側の postMessage に委譲
+        //   (v7 YTStore.comment/reply が生成した実 ID を使用するため、ここでの事前生成は廃止)
+        //   INFO360 送信は従来通り返信を除外して継続
         if (parent) {
           log('info360 skipped (reply, parent=' + parent.slice(0, 12) + ')');
           return;
@@ -726,6 +716,24 @@
       log('socket init err: ' + err.message);
     }
   }
+
+  // ==== iframe (v7 app.js) からの postMessage 受信 ====
+  //   v7 YTStore.comment / reply が生成した実 ID を使って yt-comment / yt-reply emit
+  //   根本解決: 2 プログラムでの ID 2 重生成を廃止、v7 の ID を一元使用
+  window.addEventListener('message', (e) => {
+    try {
+      const d = e.data;
+      if (!d || d.type !== 'yt-comment-created') return;
+      if (!d.vid || !d.id) return;
+      if (d.parent) {
+        emitSiteAction({ action: 'yt-reply', target: d.vid, parent: d.parent, replyId: d.id });
+        log('[yt-reply] vid=' + d.vid.slice(0, 12) + ' parent=' + d.parent.slice(0, 12) + ' rid=' + d.id.slice(0, 16));
+      } else {
+        emitSiteAction({ action: 'yt-comment', target: d.vid, commentId: d.id });
+        log('[yt-comment] vid=' + d.vid.slice(0, 12) + ' cid=' + d.id.slice(0, 16));
+      }
+    } catch (_) {}
+  });
 
   // ==== 初期化 ====
   function init() {

@@ -26,7 +26,7 @@
   createPlaylist(title,privacy){const id="pl-"+Date.now();this.update(s=>s.playlists.push({id,title,privacy,videoIds:[]}));return id},
   addToPlaylist(pid,vid){this.update(s=>{const p=s.playlists.find(x=>x.id===pid);if(p&&!p.videoIds.includes(vid))p.videoIds.push(vid)})},
   removeFromPlaylist(pid,vid){this.update(s=>{const p=s.playlists.find(x=>x.id===pid);if(p)p.videoIds=p.videoIds.filter(x=>x!==vid)})},
-  reply(vid,parent,target,text){this.update(s=>{let root=(s.comments[vid]||[]).find(c=>c.id===parent);if(!root)return;let to=(root.replies||[]).find(r=>r.id===target);(root.replies??=[]).push({id:'reply-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),author:'あなた',text,age:'たった今',mention:to?'@'+to.author.replace(/\s/g,''):''})})},
-  comment(vid,text){this.update(s=>{(s.comments[vid]??=[]).unshift({id:"cm-"+Date.now(),author:"あなた",text,age:"たった今"})})}
+  reply(vid,parent,target,text){let created=null;this.update(s=>{let root=(s.comments[vid]||[]).find(c=>c.id===parent);if(!root)return;let to=(root.replies||[]).find(r=>r.id===target);created={id:'reply-'+Date.now()+'-'+Math.random().toString(36).slice(2,7),author:'あなた',text,age:'たった今',mention:to?'@'+to.author.replace(/\s/g,''):''};(root.replies??=[]).push(created)});return created},
+  comment(vid,text){let created=null;this.update(s=>{created={id:"cm-"+Date.now(),author:"あなた",text,age:"たった今"};(s.comments[vid]??=[]).unshift(created)});return created}
  };
 })();
