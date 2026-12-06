@@ -724,7 +724,9 @@ io.on('connection', (socket) => {
     // 動画 play/pause 状態 → 該当 tree の pulse animation 制御
     'video-play-state',
     // Pulse パラメータ変更 (STYLE 連動)
-    'tree-pulse-opts'
+    'tree-pulse-opts',
+    // Feature 1+2: /youtube コメント/返信 → 該当 videoId の tree の branching ++
+    'yt-comment'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;

@@ -2774,6 +2774,58 @@
       scene.add(sun);
       _sphWorld.pivot = pivot; _sphWorld.planet = planet; _sphWorld.grid = grid;
       _sphWorld.hemi = hemi; _sphWorld.sun = sun;
+      // Feature 3: 星空 (THREE.Points, 200 個、独立 phase、球面 r=50 上にランダム分布)
+      //   球体モード ON 時のみ可視 (sph-* prefix で _sphIsOwn 対象 → scene 退避対象外)
+      const STAR_COUNT = 200, STAR_R = 50;
+      const starGeo = new THREE.BufferGeometry();
+      const starPos = new Float32Array(STAR_COUNT * 3);
+      const starPhase = new Float32Array(STAR_COUNT);
+      for (let i = 0; i < STAR_COUNT; i++) {
+        // 一様球面分布 (u ∈ [0,1], v ∈ [0,1])
+        const u = Math.random(), v = Math.random();
+        const theta = 2 * Math.PI * u, phi = Math.acos(2 * v - 1);
+        starPos[i*3    ] = STAR_R * Math.sin(phi) * Math.cos(theta);
+        starPos[i*3 + 1] = STAR_R * Math.sin(phi) * Math.sin(theta);
+        starPos[i*3 + 2] = STAR_R * Math.cos(phi);
+        starPhase[i] = Math.random() * Math.PI * 2;
+      }
+      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+      starGeo.setAttribute('aPhase', new THREE.BufferAttribute(starPhase, 1));
+      const starMat = new THREE.ShaderMaterial({
+        uniforms: { uTime: { value: 0 } },
+        vertexShader: [
+          'attribute float aPhase;',
+          'uniform float uTime;',
+          'varying float vAlpha;',
+          'void main() {',
+          '  vAlpha = 0.4 + 0.6 * (0.5 + 0.5 * sin(uTime * 1.5 + aPhase));',
+          '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
+          '  gl_PointSize = 2.5 + vAlpha * 2.0;',
+          '  gl_Position = projectionMatrix * mv;',
+          '}',
+        ].join('\n'),
+        fragmentShader: [
+          'varying float vAlpha;',
+          'void main() {',
+          '  vec2 c = gl_PointCoord - 0.5;',
+          '  float d = length(c);',
+          '  if (d > 0.5) discard;',
+          '  float fade = smoothstep(0.5, 0.15, d);',
+          '  gl_FragColor = vec4(1.0, 1.0, 1.0, fade * vAlpha);',
+          '}',
+        ].join('\n'),
+        transparent: true,
+        depthWrite: false,
+      });
+      const stars = new THREE.Points(starGeo, starMat);
+      stars.name = 'sph-stars';
+      stars.visible = false;    // 球体モード ON 時に可視化
+      scene.add(stars);
+      _sphWorld.stars = stars;
+      window.__sphStarsTick = function(dt) {
+        if (!stars.visible) return;
+        starMat.uniforms.uTime.value += dt;
+      };
       _sphApplyRadius();
       if (typeof log === 'function') log('[sph-world] built (30 trees, R=' + _sphWorld.R + ', growth=' + _sphWorld.growth + ', branching=' + _sphWorld.branching + ')', 'ok');
     })();
@@ -2827,13 +2879,20 @@
         g.visible = false;
         g.scale.setScalar(0);
         scene.add(g);
+        // Feature 4: tree 下部の ripple (半径 3m、球面接線に貼付け、videoId 色連動)
+        const ripple = _createRippleRing({ maxRadius: 3, speed: 5, width: 0.3, color: 0xa8d8ff });
+        ripple.mesh.name = 'sph-vt-ripple-' + i;
+        ripple.mesh.rotation.set(0, 0, 0);     // 既定の -PI/2 回転を解除
+        ripple.mesh.renderOrder = 12;
+        ripple.mesh.visible = false;
+        scene.add(ripple.mesh);
         _sphVideoTrees.push({
-          handle: tree, group: g,
+          handle: tree, group: g, ripple: ripple,
           state: 'free',        // 'free' | 'fade-in' | 'active' | 'fade-out'
           birthT: 0, fadeStartT: 0, curScale: 0,
         });
       }
-      if (typeof log === 'function') log('[sph-vt-pool] initialized N=' + SPH_VT_POOL_SIZE, 'ok');
+      if (typeof log === 'function') log('[sph-vt-pool] initialized N=' + SPH_VT_POOL_SIZE + ' (tree + ripple)', 'ok');
     })();
 
     // 球体モード: master が /youtube 入室受信時に呼ぶ座標計算 → tree-spawn-sphere emit
@@ -2889,6 +2948,19 @@
           slot.handle.setPulseOptions({ color: c });
         } catch (_) {}
       }
+      // Feature 4: ripple を tree と同じ球面位置+接線向きに配置 (初期は非表示、play 時に visible)
+      if (slot.ripple && slot.ripple.mesh) {
+        slot.ripple.mesh.position.copy(n).multiplyScalar(R + 0.02);   // tree 根本よりわずかに浮かせる
+        slot.ripple.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);  // XY plane → sphere tangent
+        slot.ripple.mesh.visible = false;                              // play 時に可視化
+        // ripple の color も videoId ハッシュと同期
+        if (slot.videoId && typeof window.__radialColorFromVideoId === 'function') {
+          try {
+            const c = window.__radialColorFromVideoId(slot.videoId);
+            slot.ripple.material.uniforms.uColor.value.setHex(c);
+          } catch (_) {}
+        }
+      }
       if (typeof log === 'function') log('[sph-vt] spawn id=' + (treeId||'(none)') + ' vid=' + (slot.videoId||'(none)') + ' @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
     };
 
@@ -2913,6 +2985,16 @@
       }
       if (target.handle && target.handle.play) {
         target.handle.play();
+        // Feature 4: ripple 可視化 + 色更新
+        if (target.ripple && target.ripple.mesh) {
+          target.ripple.mesh.visible = true;
+          if (typeof window.__radialColorFromVideoId === 'function') {
+            try {
+              const c = window.__radialColorFromVideoId(videoId);
+              target.ripple.material.uniforms.uColor.value.setHex(c);
+            } catch (_) {}
+          }
+        }
         if (typeof log === 'function') log('[sph-vt] pulse play vid=' + videoId + ' treeId=' + (target.treeId||'(none)'), 'ok');
       }
     };
@@ -2921,17 +3003,49 @@
       const target = _sphVideoTrees.find(t => t.videoId === videoId && t.handle && t.handle.pause);
       if (target) {
         target.handle.pause();
+        // Feature 4: ripple 非表示 (Q4-D=a は同時発火 OK = pulse と独立。ここでは pulse 停止と同時に ripple も停止)
+        if (target.ripple && target.ripple.mesh) target.ripple.mesh.visible = false;
         if (typeof log === 'function') log('[sph-vt] pulse pause vid=' + videoId, 'ok');
       }
     };
 
-    // Pulse の時刻進行 (全動的 tree に dt を渡す)
+    // Pulse の時刻進行 (全動的 tree に dt を渡す) + ripple も同時 update
     window.__sphVideoTreePulseTick = function(dt) {
       if (window.__sceneMode !== 'sphere') return;
       for (const t of _sphVideoTrees) {
         if (t.state === 'free') continue;
         if (t.handle && t.handle.update) t.handle.update(dt);
+        // Feature 4: ripple の時刻進行 (visible な場合のみ)
+        if (t.ripple && t.ripple.mesh && t.ripple.mesh.visible) t.ripple.update(dt);
       }
+    };
+
+    // Feature 1+2: videoId で tree を特定して branching を +1 (rebuild は debounce)
+    //   コメント・返信いずれも同じ経路で呼ばれる (Q2-A=b 簡易統合)
+    let _sphVtCommentTimers = new Map();   // videoId → timer (debounce)
+    window.__sphVideoTreeBranchAdd = function(videoId) {
+      if (window.__sceneMode !== 'sphere' || !videoId) return;
+      let target = _sphVideoTrees.find(t => t.videoId === videoId && t.state !== 'free');
+      // 遅延紐付け: 未割当なら最新 active を候補に
+      if (!target) {
+        const actives = _sphVideoTrees.filter(t => t.state !== 'free');
+        if (actives.length === 0) return;
+        actives.sort((a, b) => b.birthT - a.birthT);
+        target = actives[0];
+        target.videoId = videoId;
+      }
+      // debounce 200ms (連投コメントで rebuild 連発を回避)
+      const prev = _sphVtCommentTimers.get(videoId);
+      if (prev) clearTimeout(prev);
+      _sphVtCommentTimers.set(videoId, setTimeout(() => {
+        _sphVtCommentTimers.delete(videoId);
+        try {
+          const cur = target.handle.getValues();
+          const newBranching = Math.min(200, (cur.branching || 15) + 1);
+          target.handle.setValues(cur.growth, newBranching);
+          if (typeof log === 'function') log('[sph-vt] branching++ vid=' + videoId + ' → ' + newBranching, 'ok');
+        } catch (_) {}
+      }, 200));
     };
 
     // STYLE から全動的 tree の Pulse パラメータを更新
@@ -2975,6 +3089,11 @@
             t.state = 'free';
             t.group.visible = false;
             t.group.scale.setScalar(0);
+            // Feature 4: ripple も非表示
+            if (t.ripple && t.ripple.mesh) t.ripple.mesh.visible = false;
+            // Pulse も停止
+            if (t.handle && t.handle.stop) t.handle.stop();
+            t.videoId = null;
           }
         }
       }
@@ -3049,6 +3168,7 @@
         _sphWorld.sun.intensity = 2;
         _sphWorld.pivot.visible = true;
         for (const { group } of _sphWorld.buildings) group.visible = true;
+        if (_sphWorld.stars) _sphWorld.stars.visible = true;    // Feature 3: 星空 ON
         // 球体モード初期視点: 北極 (0,1,0)、forward -Z、pitch 0
         _sphWorld.normal.set(0, 1, 0);
         _sphWorld.forward.set(0, 0, -1);
@@ -3082,6 +3202,7 @@
         }
         _sphWorld.pivot.visible = false;
         for (const { group } of _sphWorld.buildings) group.visible = false;
+        if (_sphWorld.stars) _sphWorld.stars.visible = false;    // Feature 3: 星空 OFF
         // 平面モード初期視点: 入室時の SPAWN_POS + INIT_YAW
         try {
           camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
@@ -9957,6 +10078,12 @@
             } else if (data.playing === false && typeof window.__sphVideoTreePauseById === 'function') {
               window.__sphVideoTreePauseById(vid);
             }
+          } else if (act === 'yt-comment') {
+            // Feature 1+2: /youtube のコメント/返信 → 該当 videoId の tree の branching++
+            const vid = (typeof data.target === 'string') ? data.target : '';
+            if (vid && typeof window.__sphVideoTreeBranchAdd === 'function') {
+              window.__sphVideoTreeBranchAdd(vid);
+            }
           } else if (act === 'channel-subscribe') {
             // チャンネル登録 (新規 ON) → 原点から orange radial wave
             if (typeof window.__fireRadialPulse === 'function') {
@@ -10406,6 +10533,7 @@
     if (typeof window.__sphWorldTick === 'function') updaters.push(window.__sphWorldTick);
     if (typeof window.__sphVideoTreeTick === 'function') updaters.push(window.__sphVideoTreeTick);
     if (typeof window.__sphVideoTreePulseTick === 'function') updaters.push(window.__sphVideoTreePulseTick);
+    if (typeof window.__sphStarsTick === 'function') updaters.push(window.__sphStarsTick);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
     if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用

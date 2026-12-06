@@ -416,14 +416,20 @@
         const isLegacy = f.matches('[data-comment]');     // 旧互換 (v5 以前)
         if (!isYt && !isLegacy) return;
         const parent = isYt ? (f.getAttribute('data-parent') || '') : '';
-        if (parent) {
-          log('comment-submit skipped (reply, parent=' + parent.slice(0, 12) + ')');
-          return;      // Q2=b: 返信コメントは INFO360 送信しない
-        }
         const input = f.elements && f.elements.comment;
         const text = (input && input.value || '').trim();
         if (!text) return;
         const vid = isYt ? (f.getAttribute('data-yt-comment') || '') : (f.getAttribute('data-comment') || '');
+        // Feature 1+2: 球体モード tree branching++ 用に yt-comment 発火 (返信も含めて常に emit)
+        if (vid) {
+          emitSiteAction({ action: 'yt-comment', target: vid });
+          log('[yt-comment] vid=' + vid.slice(0, 12) + (parent ? ' (reply)' : ''));
+        }
+        // INFO360 送信は従来通り返信を除外
+        if (parent) {
+          log('info360 skipped (reply, parent=' + parent.slice(0, 12) + ')');
+          return;
+        }
         emitSiteAction({
           action: 'info360-post',
           payload: {
