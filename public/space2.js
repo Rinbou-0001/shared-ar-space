@@ -2758,10 +2758,16 @@
       return n1.normalize();
     }
 
-    // 全クライアントで共通に呼ばれるスポーンロジック (絶対座標受信)
+    // 全クライアントで共通に呼ばれるスポーンロジック (絶対座標 + treeId 受信)
     window.__sphVideoTreeSpawn = function(data) {
       if (window.__sceneMode !== 'sphere') return;
       if (!data || typeof data.nx !== 'number' || typeof data.ny !== 'number' || typeof data.nz !== 'number') return;
+      const treeId = (typeof data.treeId === 'string') ? data.treeId : null;
+      // 同一 treeId が既にアクティブなら重複スポーンを防ぐ (resync 時の冪等性)
+      if (treeId) {
+        const existing = _sphVideoTrees.find(t => t.treeId === treeId && (t.state === 'fade-in' || t.state === 'active'));
+        if (existing) return;
+      }
       const n = new THREE.Vector3(data.nx, data.ny, data.nz).normalize();
       // プール空きを探す、無ければ 'active' で最も古いものを置換
       let slot = _sphVideoTrees.find(t => t.state === 'free');
@@ -2782,7 +2788,22 @@
       slot.birthT = performance.now() / 1000;
       slot.fadeStartT = slot.birthT;
       slot.curScale = 0;
-      if (typeof log === 'function') log('[sph-vt] spawn @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
+      slot.treeId = treeId;
+      if (typeof log === 'function') log('[sph-vt] spawn id=' + (treeId||'(none)') + ' @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
+    };
+
+    // treeId で特定して fade-out (サーバーからの /youtube 切断通知時)
+    window.__sphVideoTreeFadeOutById = function(treeId) {
+      if (!treeId) return;
+      const now = performance.now() / 1000;
+      for (const t of _sphVideoTrees) {
+        if (t.treeId === treeId && (t.state === 'fade-in' || t.state === 'active')) {
+          t.state = 'fade-out';
+          t.fadeStartT = now;
+          if (typeof log === 'function') log('[sph-vt] fade-out id=' + treeId + ' (/youtube disconnect)', 'warn');
+          return;
+        }
+      }
     };
 
     // scale アニメ tick (全プール毎フレーム処理)
@@ -9769,26 +9790,14 @@
           } else if (act === 'cube-despawn' && typeof window.__videoCubeDespawn === 'function') {
             window.__videoCubeDespawn(data);
           } else if (act === 'youtube-enter') {
-            // /youtube 入室 → 球体モードかつ master のみ座標計算して tree-spawn-sphere emit
-            if (window.__sceneMode === 'sphere' && typeof ROLE !== 'undefined' && ROLE === 'master'
-                && typeof _sphComputeSpawnNormal === 'function' && socket && socket.connected) {
-              const n = _sphComputeSpawnNormal();
-              socket.emit('siteAction', {
-                action: 'tree-spawn-sphere',
-                site: 'space2',
-                nx: n.x, ny: n.y, nz: n.z,
-                growth: 150, branching: 15,
-                t: Date.now(),
-              });
-              // master 自身も見えるよう即時呼出 (broadcast は送信者を除外するため)
-              if (typeof window.__sphVideoTreeSpawn === 'function') {
-                window.__sphVideoTreeSpawn({ nx: n.x, ny: n.y, nz: n.z, growth: 150, branching: 15 });
-              }
-              log('[sph-vt] master computed spawn @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ')', 'ok');
-            }
+            // /youtube 入室 → サーバー側で座標計算 + broadcast するためクライアントは何もしない
+            //   (以前は master 分岐があったが、master 不在時に機能しない問題を解消)
           } else if (act === 'tree-spawn-sphere') {
-            // 全クライアント: 絶対座標受信してプール配置
+            // 全クライアント: サーバー計算の絶対座標 + treeId を受信してプール配置
             if (typeof window.__sphVideoTreeSpawn === 'function') window.__sphVideoTreeSpawn(data);
+          } else if (act === 'tree-fade-out') {
+            // /youtube 側の通信切断 → サーバーから該当 treeId の fade-out 指令
+            if (typeof window.__sphVideoTreeFadeOutById === 'function') window.__sphVideoTreeFadeOutById(data.treeId);
           } else if (act === 'channel-subscribe') {
             // チャンネル登録 (新規 ON) → 原点から orange radial wave
             if (typeof window.__fireRadialPulse === 'function') {

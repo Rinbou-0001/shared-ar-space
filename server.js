@@ -163,6 +163,52 @@ const info360Config = {
 
 // STYLE タブ 設定 (snap-panel から変更、全クライアント共有)
 //   floorOpacity: 0..1 床面の不透明度 (1=完全不透明)
+// 球体モード 動的 TreeVoxel 管理
+//   key: /youtube ソケット id (spawn 発起者)、value: { treeId, nx, ny, nz, growth, branching }
+//   /youtube 入室時に生成、/youtube ソケット切断時に fade-out broadcast
+//   新規 space2 接続時に既存ツリーを全て配信 (resync)
+const activeTrees = new Map();
+let treeIdCounter = 0;
+
+// 球面上の normal (unit vec) をランダム回転: θ ∈ [15°, 60°] + Δ ∈ ±30°
+//   (Three.js なし、Rodrigues 回転公式)
+function rotateSpawnNormal(nx, ny, nz) {
+  const len = Math.sqrt(nx*nx + ny*ny + nz*nz) || 1;
+  const n = [nx/len, ny/len, nz/len];
+  // axis 選択: n と平行でない任意ベクトルとの外積
+  const refY = Math.abs(n[1]) > 0.98 ? [1,0,0] : [0,1,0];
+  // axis = cross(n, refY).normalize()
+  const ax = [
+    n[1]*refY[2] - n[2]*refY[1],
+    n[2]*refY[0] - n[0]*refY[2],
+    n[0]*refY[1] - n[1]*refY[0],
+  ];
+  const aL = Math.sqrt(ax[0]*ax[0]+ax[1]*ax[1]+ax[2]*ax[2]) || 1;
+  const a = [ax[0]/aL, ax[1]/aL, ax[2]/aL];
+  const theta = (15 + Math.random()*45) * Math.PI / 180;       // 15〜60°
+  const delta = ((Math.random()-0.5)*60) * Math.PI / 180;      // ±30°
+  // Step1: n を axis 周りに theta 回転 (axis ⊥ n なので dot=0 の簡略式)
+  let ct = Math.cos(theta), st = Math.sin(theta);
+  const cx = a[1]*n[2] - a[2]*n[1];
+  const cy = a[2]*n[0] - a[0]*n[2];
+  const cz = a[0]*n[1] - a[1]*n[0];
+  let r = [ n[0]*ct + cx*st, n[1]*ct + cy*st, n[2]*ct + cz*st ];
+  // Step2: 結果を n 周りに delta 回転 (Rodrigues 一般式)
+  ct = Math.cos(delta); st = Math.sin(delta);
+  const dot = n[0]*r[0] + n[1]*r[1] + n[2]*r[2];
+  const cx2 = n[1]*r[2] - n[2]*r[1];
+  const cy2 = n[2]*r[0] - n[0]*r[2];
+  const cz2 = n[0]*r[1] - n[1]*r[0];
+  r = [
+    r[0]*ct + cx2*st + n[0]*dot*(1-ct),
+    r[1]*ct + cy2*st + n[1]*dot*(1-ct),
+    r[2]*ct + cz2*st + n[2]*dot*(1-ct),
+  ];
+  // 正規化
+  const rL = Math.sqrt(r[0]*r[0]+r[1]*r[1]+r[2]*r[2]) || 1;
+  return { nx: r[0]/rL, ny: r[1]/rL, nz: r[2]/rL };
+}
+
 const styleConfig = {
   floorOpacity: 1.0,
   fixedCubePaused: false,
@@ -231,6 +277,15 @@ io.on('connection', (socket) => {
   socket.emit('info360Config', info360Config);
   socket.emit('styleConfig', styleConfig);
   socket.emit('sceneMode', sceneMode);
+  // 既存の動的 TreeVoxel を resync (新規接続時に全ツリーを個別送信)
+  for (const [, entry] of activeTrees) {
+    socket.emit('siteAction', {
+      clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
+      t: Date.now(), treeId: entry.treeId,
+      nx: entry.nx, ny: entry.ny, nz: entry.nz,
+      growth: entry.growth, branching: entry.branching,
+    });
+  }
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
   if (sprayHistory.length > 0) {
     const CHUNK = 1000;
@@ -641,8 +696,8 @@ io.on('connection', (socket) => {
     'x-like', 'x-repost', 'x-follow',
     // 効果15 情報空間360 ライブ投稿 (post 内容は data.payload に JSON)
     'info360-post',
-    // 球体モード 動的 TreeVoxel: /youtube 入室時トリガー + master が座標計算して broadcast
-    'youtube-enter', 'tree-spawn-sphere'
+    // 球体モード 動的 TreeVoxel: /youtube 入室時トリガー + サーバーが座標計算 + 切断で fade-out
+    'youtube-enter', 'tree-spawn-sphere', 'tree-fade-out'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -670,6 +725,7 @@ io.on('connection', (socket) => {
     if (typeof data.nz === 'number' && isFinite(data.nz)) relayed.nz = Math.max(-1.5, Math.min(1.5, data.nz));
     if (typeof data.growth === 'number' && isFinite(data.growth))    relayed.growth    = Math.max(0, Math.min(200, data.growth));
     if (typeof data.branching === 'number' && isFinite(data.branching)) relayed.branching = Math.max(0, Math.min(200, data.branching));
+    if (typeof data.treeId === 'string' && data.treeId.length <= 64) relayed.treeId = data.treeId;
     // info360-post 用 payload (ライブ投稿の JSON オブジェクト、長さ制限付き)
     if (data.payload && typeof data.payload === 'object') {
       try {
@@ -678,6 +734,46 @@ io.on('connection', (socket) => {
       } catch (_) {}
     }
     socket.broadcast.emit('siteAction', relayed);
+    // 球体モード 動的 TreeVoxel: /youtube 入室 (youtube-enter) をサーバーが処理
+    //   全クライアント pose を総合したエリアからランダム選択し、tree-spawn-sphere を全員に broadcast
+    //   spawn 発起者 (/youtube ソケット) を activeTrees に紐付け、切断時に fade-out
+    if (data.action === 'youtube-enter') {
+      try {
+        // space2 クライアント (role=master/observer/camera かつ hasPose) を収集
+        const candidates = [];
+        for (const [, u] of users) {
+          if (!u || !u.hasPose) continue;
+          const r = u.role;
+          if (r !== 'master' && r !== 'observer' && r !== 'camera') continue;
+          // 距離が 0 に近い (原点) は球体 normal 計算不能なのでスキップ
+          const d = Math.sqrt((u.x||0)**2 + (u.y||0)**2 + (u.z||0)**2);
+          if (d < 0.001) continue;
+          candidates.push(u);
+        }
+        if (candidates.length === 0) {
+          console.log('[tree-spawn] skip: no space2 clients with pose');
+          return;
+        }
+        // ランダム 1 クライアントを選択 (全視界エリア総合の代わりに、繰り返しでカバレッジ実現)
+        const u = candidates[Math.floor(Math.random() * candidates.length)];
+        const rot = rotateSpawnNormal(u.x, u.y, u.z);
+        treeIdCounter++;
+        const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
+        activeTrees.set(socket.id, {
+          treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 15,
+        });
+        const spawnPayload = {
+          clientId: 'server',
+          site: 'server',
+          action: 'tree-spawn-sphere',
+          t: Date.now(),
+          treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz,
+          growth: 150, branching: 15,
+        };
+        io.emit('siteAction', spawnPayload);   // 全員に送信 (/youtube 発起者含む)
+        console.log('[tree-spawn] id=' + treeId + ' n=(' + rot.nx.toFixed(2) + ',' + rot.ny.toFixed(2) + ',' + rot.nz.toFixed(2) + ') base=' + (u.entryTag || u.role) + ' owner=' + socket.id.slice(0,6));
+      } catch (err) { console.log('[tree-spawn] err:', err.message); }
+    }
   });
 
   // ===== 効果15 情報空間360 設定共有 =====
@@ -953,6 +1049,16 @@ io.on('connection', (socket) => {
         cubeOwners.set(name, null);
         io.emit('cubeOwnership', { name, owner: null });
       }
+    }
+    // 球体モード 動的 TreeVoxel: この /youtube ソケットが所有していたツリーを fade-out
+    if (activeTrees.has(socket.id)) {
+      const entry = activeTrees.get(socket.id);
+      activeTrees.delete(socket.id);
+      io.emit('siteAction', {
+        clientId: 'server', site: 'server', action: 'tree-fade-out',
+        t: Date.now(), treeId: entry.treeId,
+      });
+      console.log('[tree-fade-out] id=' + entry.treeId + ' (owner /youtube ' + socket.id.slice(0,6) + ' disconnected)');
     }
     console.log(`[-] ${socket.id} (total=${users.size})`);
   });
