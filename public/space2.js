@@ -2800,7 +2800,7 @@
       _sphWorld.hemi = hemi; _sphWorld.sun = sun;
       // Feature 3: 星空 (THREE.Points, 200 個、独立 phase、球面 r=50 上にランダム分布)
       //   球体モード ON 時のみ可視 (sph-* prefix で _sphIsOwn 対象 → scene 退避対象外)
-      const STAR_COUNT = 1000, STAR_R = 50;
+      const STAR_COUNT = 2000, STAR_R = 50;
       const starGeo = new THREE.BufferGeometry();
       const starPos = new Float32Array(STAR_COUNT * 3);
       const starPhase = new Float32Array(STAR_COUNT);
@@ -3088,7 +3088,7 @@
             return;
           }
           const cur = target.handle.getValues();
-          const newBranching = Math.min(200, (cur.branching || 15) + 1);
+          const newBranching = Math.min(200, (cur.branching || 15) + 5);
           target.handle.setValues(cur.growth, newBranching);
           if (typeof log === 'function') log('[sph-vt-branch] setValues OK vid=' + videoId + ' branching: ' + cur.branching + ' → ' + newBranching + ' (growth=' + cur.growth + ')', 'ok');
         } catch (err) {
