@@ -164,11 +164,21 @@ const info360Config = {
 // STYLE タブ 設定 (snap-panel から変更、全クライアント共有)
 //   floorOpacity: 0..1 床面の不透明度 (1=完全不透明)
 // 球体モード 動的 TreeVoxel 管理
-//   key: /youtube ソケット id (spawn 発起者)、value: { treeId, nx, ny, nz, growth, branching }
+//   key: /youtube ソケット id (spawn 発起者)、value: { treeId, nx, ny, nz, growth, branching, comments, replies }
 //   /youtube 入室時に生成、/youtube ソケット切断時に fade-out broadcast
 //   新規 space2 接続時に既存ツリーを全て配信 (resync)
 const activeTrees = new Map();
 let treeIdCounter = 0;
+
+// 球体モード ランダム TreeVoxel (サーバー自動 spawn、/youtube 無関係)
+//   1 分毎に 2 本、3 分で fade-out、パレット色、branching 40-100 ランダム
+//   key: treeId、value: { fadeAt, nx, ny, nz, growth, branching, color }
+const randomTrees = new Map();
+let randomTreeCounter = 0;
+const RANDOM_TREE_LIFE_MS = 180000;   // 3 分
+const RANDOM_TREE_SPAWN_INTERVAL_MS = 60000;   // 1 分
+const RANDOM_TREE_PALETTE = [0x22d3ee, 0xf472b6, 0xa78bfa, 0xfacc15, 0x4ade80,
+                             0xf97316, 0x60a5fa, 0xef4444, 0xec4899, 0x14b8a6];
 
 // 球面上の normal (unit vec) を視線方向にランダム回転: θ ∈ [20°, 40°] + Δ ∈ ±20°
 //   (Three.js なし、Rodrigues 回転公式)
@@ -331,6 +341,16 @@ io.on('connection', (socket) => {
         }
       }
     }
+  }
+  // ランダム tree (サーバー自動 spawn) の resync
+  for (const [treeId, entry] of randomTrees) {
+    socket.emit('siteAction', {
+      clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
+      t: Date.now(), treeId,
+      nx: entry.nx, ny: entry.ny, nz: entry.nz,
+      growth: entry.growth, branching: entry.branching,
+      color: entry.color, kind: 'random',
+    });
   }
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
   if (sprayHistory.length > 0) {
@@ -783,6 +803,9 @@ io.on('connection', (socket) => {
     if (typeof data.commentId === 'string' && data.commentId.length <= 80) relayed.commentId = data.commentId;
     if (typeof data.replyId === 'string' && data.replyId.length <= 80) relayed.replyId = data.replyId;
     if (typeof data.parent === 'string' && data.parent.length <= 80) relayed.parent = data.parent;
+    // ランダム tree 用: kind ('yt' | 'random') と color (hex int)
+    if (typeof data.kind === 'string' && data.kind.length <= 16) relayed.kind = data.kind;
+    if (typeof data.color === 'number' && isFinite(data.color)) relayed.color = Math.max(0, Math.min(0xffffff, Math.floor(data.color)));
     // info360-post 用 payload (ライブ投稿の JSON オブジェクト、長さ制限付き)
     if (data.payload && typeof data.payload === 'object') {
       try {
@@ -1184,6 +1207,63 @@ function getLanIPs() {
   }
   return ips;
 }
+
+// ===== ランダム TreeVoxel 自動 spawn ループ =====
+//   1 分毎に 2 本、各 3 分で fade-out
+//   パレット色 + branching 40-100 ランダム
+//   space2 クライアントが 1 人でも接続中 (pose 送信済) ならランダム 1 人の視線前方に spawn
+function spawnRandomTreesTick() {
+  const candidates = [];
+  for (const [, u] of users) {
+    if (!u || !u.hasPose) continue;
+    if (u.role !== 'master' && u.role !== 'observer' && u.role !== 'camera') continue;
+    const d = Math.sqrt((u.x||0)**2 + (u.y||0)**2 + (u.z||0)**2);
+    if (d < 0.001) continue;
+    candidates.push(u);
+  }
+  if (candidates.length === 0) {
+    console.log('[rnd-tree] tick skip: no space2 clients with pose');
+    return;
+  }
+  for (let k = 0; k < 2; k++) {
+    const u = candidates[Math.floor(Math.random() * candidates.length)];
+    const rot = rotateSpawnNormal(
+      u.x, u.y, u.z,
+      u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1
+    );
+    randomTreeCounter++;
+    const treeId = 'rnd-' + randomTreeCounter + '-' + Date.now().toString(36);
+    const color = RANDOM_TREE_PALETTE[Math.floor(Math.random() * RANDOM_TREE_PALETTE.length)];
+    const branching = 40 + Math.floor(Math.random() * 61);   // Q8=c: 40-100
+    const fadeAt = Date.now() + RANDOM_TREE_LIFE_MS;
+    randomTrees.set(treeId, {
+      fadeAt, nx: rot.nx, ny: rot.ny, nz: rot.nz,
+      growth: 150, branching, color,
+    });
+    io.emit('siteAction', {
+      clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
+      t: Date.now(), treeId,
+      nx: rot.nx, ny: rot.ny, nz: rot.nz,
+      growth: 150, branching, color, kind: 'random',
+    });
+    console.log('[rnd-tree] spawn id=' + treeId + ' color=#' + color.toString(16).padStart(6, '0') + ' branching=' + branching);
+  }
+}
+function checkRandomTreeExpiry() {
+  const now = Date.now();
+  for (const [treeId, entry] of randomTrees.entries()) {
+    if (entry.fadeAt <= now) {
+      randomTrees.delete(treeId);
+      io.emit('siteAction', {
+        clientId: 'server', site: 'server', action: 'tree-fade-out',
+        t: now, treeId,
+      });
+      console.log('[rnd-tree] fade-out id=' + treeId);
+    }
+  }
+}
+setInterval(spawnRandomTreesTick, RANDOM_TREE_SPAWN_INTERVAL_MS);   // 1 分毎に spawn
+setInterval(checkRandomTreeExpiry, 10000);                          // 10 秒毎に expired 回収
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => {

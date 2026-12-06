@@ -1,0 +1,985 @@
+// server.js - フェーズ5 (VR背景 + マーカー追従)
+// Socket.IO サーバー
+//
+// プロトコル:
+//   - client→server 'pose' { x, y, z, qx, qy, qz, qw } (マーカー空間, メートル)
+//   - server→client 'init' { id, self, users } (接続時、hasPose=trueのみ含む)
+//   - server→others 'join' { id, ...pose, color } (初回pose受信時)
+//   - server→others 'pose' { id, ...pose } (以降のpose更新)
+//   - server→others 'leave' { id } (切断時)
+
+const express = require('express');
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { Server } = require('socket.io');
+
+const app = express();
+const certsDir = path.join(__dirname, 'certs');
+const certFile = path.join(certsDir, 'cert.pem');
+const keyFile  = path.join(certsDir, 'key.pem');
+
+let server, scheme;
+if (fs.existsSync(certFile) && fs.existsSync(keyFile)) {
+  server = https.createServer({
+    cert: fs.readFileSync(certFile),
+    key:  fs.readFileSync(keyFile),
+  }, app);
+  scheme = 'https';
+} else {
+  server = http.createServer(app);
+  scheme = 'http';
+}
+
+// CORS: 環境変数 ALLOWED_ORIGINS (カンマ区切り) で許可するオリジンを指定可能
+// 例: ALLOWED_ORIGINS="https://your-app.web.app,https://your-app.firebaseapp.com"
+// 未指定なら * (開発時用)
+const allowedOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean)
+  : '*';
+const io = new Server(server, {
+  cors: {
+    origin: allowedOrigins,
+    methods: ['GET', 'POST'],
+  },
+});
+console.log('CORS allowed origins:', allowedOrigins);
+app.use(express.static(path.join(__dirname, 'public')));
+
+const users = new Map();
+function randomColor() { return `hsl(${Math.floor(Math.random() * 360)}, 70%, 60%)`; }
+
+// 入室した observer に順番タグ (#1, #2, #3, ...) を付与する counter。
+//   ・observer ロールに初めて遷移したタイミングで割当。
+//   ・切断しても番号は再利用しない (常にインクリメント)。
+let observerCounter = 0;
+// 付与可能なカスタムタグの一覧 (master が付け外し可能)
+const ALLOWED_CUSTOM_TAGS = new Set(['hole_test', 'plate1', 'plate2', 'top', 'left', 'right', 'snap']);
+const ALLOWED_SNAP_FACES = new Set(['+X', '-X', '+Y', '-Y', '+Z', '-Z']);
+
+// space3 のシーンオブジェクト (master が空間に生成する光源等)
+//   sceneObjects: id → { id, type, tags, x, y, z, config }
+//   type 'light' → tags に 'light' が入る + config.intensity (0-1)
+const sceneObjects = new Map();
+let sceneObjectCounter = 0;
+// 移動 Box (cube1..4) の質量 (kg): name → mass。master が設定、全クライアントで共有。
+const cubeMasses = new Map();
+// 移動 Box の ownership: name → socket.id。grab した最新クライアントがオーナー。
+//   オーナー以外からの objectPose は broadcast 時に無視され、競合を防ぐ。
+//   disconnect 時に該当オーナーの cube はすべて owner=null に戻す。
+const cubeOwners = new Map();
+// 移動 Box の透過度 (name → 0..1)。opacity タグ cube (cube13) 用
+const cubeOpacities = new Map();
+// space3 のグローバル環境光 (AmbientLight 強度、master スライダーから制御)。
+//   light タグ PointLight とは別系統: 全体ベース照度を上げ下げする用途。
+let sceneAmbientConfig = { intensity: 0.87 };
+let sceneDirConfig     = { intensity: 1.0 };
+let scenePointConfig   = { intensity: 0.0 };
+
+// 壁を這う球体 (全クライアント共有)
+// s: 周回パラメータ (北→東→南→西、メートル単位、0 で北壁の西端)
+// y: 高さ (m)
+const orbState = { s: 0, y: 2.5 };
+
+// マルチディスプレイのオフアクシス投影用 共通視点位置
+let viewerEye = { x: 0, y: 1.5, z: 0 };
+
+// GPU 波動シミュレーション共有パラメータ (master が変更、全クライアントへ配信)
+//   rippleMinM / rippleMaxM: 発生する波紋の直径 min / max (メートル)
+//   waveSpeed              : 0-20 の抽象値、client 側で c² にマップ
+//   rippleSpawnRate        : 自動発生の頻度 (回/秒、0 = 自動発生なし)
+let shaderConfig = { rippleMinM: 0.5, rippleMaxM: 1.5, waveSpeed: 0.6, rippleSpawnRate: 0.05 };
+
+// FogExp2 密度共有パラメータ (space2 で使用、master が変更 → 全クライアントへ配信)
+//   density: 0 = フォグ無し、0.06 = ゆるめ、0.12 = 中、0.3 = 濃密、0.1 = デフォルト
+let fogConfig = { density: 0.0 };
+
+// space2 ペイントモード: null | 'wood' | 'river' | 'sky' (exclusive)
+//   master の toggle で切替、camera ロールのクライアントは state.myColor を上書きしてスプレー色を変更
+let currentPaintMode = null;
+
+// オブジェクト移動感度 (space2 で使用、master が変更 → 全クライアントへ配信)
+//   sensitivity: px/m。ドラッグ移動時、この px 動く毎に 1m スナップ (小=敏感、大=鈍感)
+let moveConfig = { sensitivity: 10 };
+
+// space3 検証用トグル (master → 全クライアント配信)
+//   effect1: スマホ空間表示モード — false=VR 空間 (既定), true=AR passthrough
+//   effect2: 視錐台レイアウト — false=Canvas-plane, true=実視点 (apex=avatar)
+//   effect3: Fog 中心 — false=カメラ基準, true=原点固定
+//   effect4: cube しなりモード — false=直結ばね, true=2段ばね+向き追従 (遠心力感)
+//   新規接続時にも initEffects で現在値を送る
+// 効果2 (camera のスプレー缶 UI モード) はデフォルト ON 恒常化
+// 初期状態: Shibuya テーマ (効果6) を直接適用。Google テーマ (効果5) は OFF で lazy build 待機
+let effectState = { 1: true, 2: true, 3: false, 4: true, 5: false, 6: true, 7: true };
+// 窓枠グリッド自動生成用 seed: 接続時ごとに新規生成 (案 S-2、クライアント別固有窓)
+
+// space3 スプレー履歴 (dome 上の全打点)。新規接続時に sprayBatch で送信して同期。
+//   各要素: { u, v, c (hex 6文字) } — 1 件 ~24 bytes
+//   SPRAY_HISTORY_CAP を超えた分は古い順に捨てる (リングバッファ的に運用)
+const SPRAY_HISTORY_CAP = 20000;
+let sprayHistory = [];
+let sprayHistory2 = [];   // space2 専用アトラス UV 履歴
+// space2 ペイントモード派生オブジェクト発生履歴 (wood/river/sky 統合)
+//   各要素: { mode, x,y,z, nx,ny,nz, r } — 1 件 ~64 bytes
+const MODE_SPAWN_HISTORY_CAP = 16000;
+const MODE_SPAWN_ALLOWED = new Set(['wood', 'river', 'sky']);
+let modeSpawnHistory2 = [];
+// モード塗り替え履歴 (modeOverwrite) ─ 新規接続時にリプレイして fade-out 状態を再現
+const MODE_OVERWRITE_HISTORY_CAP = 16000;
+let modeOverwriteHistory2 = [];
+
+// space2 のシーン内オブジェクト位置 (name → {x,y,z}) — 全クライアント同期用
+//   誰かが cube1 等を動かしたら、他クライアントに反映 & 新規参加者にも初期状態として配信
+const objectPoses = new Map();
+
+// 各周回オブジェクトの「累積位相 (factor-秒)」「位相凍結時刻 (ms)」「現在の倍率」
+//   theta(t) = phase + factor * (Date.now() - t0) / 1000     (factor-秒単位、client が baseOmega を掛けて rad/距離 にする)
+//   サーバーは baseOmega を知らないが phase/t0/factor だけで完全に同期させられる。
+//   全クライアントは Date.now() (絶対時刻) を共有しているのでロード開始タイミングに依らず同じ位置を計算する。
+// 全クライアントが共有できる固定エポック (= Unix epoch 0)。
+// 各クライアントの初期 t0 も 0 にしておけば、broadcast 受信前後で位置が飛ばない。
+const ORBIT_EPOCH = 0;
+let orbitState = {
+  whale: { phase: 0, t0: ORBIT_EPOCH, factor: 1.0 },
+  fox:   { phase: 0, t0: ORBIT_EPOCH, factor: 1.0 },
+  human: { phase: 0, t0: ORBIT_EPOCH, factor: 1.0 },
+};
+// 後方互換: 旧 orbitSpeeds API を引き続き露出 (現在の倍率だけ)
+function orbitSpeedsBroadcastObj() {
+  return {
+    // クライアントがサーバー時刻に同期するためのアンカー
+    //   client は (serverNow - 受信時の Date.now()) でオフセットを記録し、
+    //   以降の orbit 計算は (Date.now() + offset) を「サーバー時刻」として扱う
+    serverNow: Date.now(),
+    whale: orbitState.whale.factor, whalePhase: orbitState.whale.phase, whaleT0: orbitState.whale.t0,
+    fox:   orbitState.fox.factor,   foxPhase:   orbitState.fox.phase,   foxT0:   orbitState.fox.t0,
+    human: orbitState.human.factor, humanPhase: orbitState.human.phase, humanT0: orbitState.human.t0,
+  };
+}
+
+io.on('connection', (socket) => {
+  const color = randomColor();
+  const me = {
+    color,
+    role: 'camera',
+    lightOn: false,
+    x: 0, y: 0, z: 0,
+    qx: 0, qy: 0, qz: 0, qw: 1,
+    hasPose: false,
+    // ディスプレイ設定: クライアントが自身の物理サイズを送信、master が向きと offaxis を設定
+    display: {
+      width: 0.5,  // m (クライアントが上書き)
+      height: 0.3, // m
+      yaw: 0,      // 度
+      pitch: 0,    // 度
+      roll: 0,     // 度
+      offaxis: false,
+    },
+    // 入室順タグ (observer ロールへの遷移時に割当、以後不変)。null = 未割当。
+    entryTag: null,
+    // master が付与するカスタムタグ (ALLOWED_CUSTOM_TAGS のみ)
+    customTags: [],
+    // snap タグ ON 時にクライアントが報告する、現在スナップ中の壁面 ('+X' 等、未スナップは null)
+    snapFace: null,
+  };
+  users.set(socket.id, me);
+  console.log(`[+] ${socket.id} (total=${users.size})`);
+
+  const existing = {};
+  for (const [id, u] of users.entries()) {
+    if (id !== socket.id && u.hasPose) existing[id] = u;
+  }
+  socket.emit('init', { id: socket.id, self: me, users: existing });
+  // 接続時に現在の orb 位置を送る
+  socket.emit('orb', orbState);
+  // 接続時に viewerEye も送る
+  socket.emit('viewerEye', viewerEye);
+  // 接続時に全周回オブジェクトの速度倍率を送る
+  socket.emit('orbitSpeed', orbitSpeedsBroadcastObj());
+  // 接続直後に現在のシェーダー設定 (波紋 min/max, 波速) を送る
+  socket.emit('shaderConfig', shaderConfig);
+  // 接続直後に現在の fog 設定 (space2 のみ利用、他クライアントは無視)
+  socket.emit('fogConfig', fogConfig);
+  // 現在のペイントモード (null | wood | river | sky) を接続直後に送信
+  socket.emit('paintMode', { mode: currentPaintMode });
+  // 接続直後に現在の移動感度 (space2 のみ利用)
+  socket.emit('moveConfig', moveConfig);
+  // 接続直後に space3 検証トグルの現在値を配信 (新規 camera クライアントの初期モード決定用)
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+    socket.emit('effectState', { effect: n, on: !!effectState[n] });
+  }
+  // 窓枠グリッド seed を配信 (接続時にクライアント別の新規 seed を生成)
+  const clientFrameSeed = Math.floor(Math.random() * 0xFFFFFFFF);
+  socket.emit('frameSeed', { seed: clientFrameSeed });
+  // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
+  if (sprayHistory.length > 0) {
+    const CHUNK = 1000;
+    for (let i = 0; i < sprayHistory.length; i += CHUNK) {
+      socket.emit('sprayBatch', sprayHistory.slice(i, i + CHUNK));
+    }
+  }
+  // space2 専用スプレー履歴配信 (space3 クライアントは 'sprayBatch2' を購読しないので無害)
+  if (sprayHistory2.length > 0) {
+    const CHUNK = 1000;
+    for (let i = 0; i < sprayHistory2.length; i += CHUNK) {
+      socket.emit('sprayBatch2', sprayHistory2.slice(i, i + CHUNK));
+    }
+  }
+  // space2 モード派生オブジェクト発生履歴
+  if (modeSpawnHistory2.length > 0) {
+    const CHUNK = 500;
+    for (let i = 0; i < modeSpawnHistory2.length; i += CHUNK) {
+      socket.emit('modeHistoryBatch', modeSpawnHistory2.slice(i, i + CHUNK));
+    }
+  }
+  // space2 モード塗り替え履歴 (fade-out 状態の再現)
+  //   modeHistoryBatch で全スポーンを配信した直後に、各 overwrite を順次 emit する。
+  //   クライアント側は _tryFadeOutModeAt を呼び、該当 voxel をフェードアウト状態にする。
+  //   ※ ライブイベントと違い、新規接続者は即時フェードを見せる必要はないが、
+  //      _tryFadeOutModeAt は即スケール 0 まで 1 秒かけてフェードさせる。初回ロードでは
+  //      多数のフェードアニメが同時進行するが、1 秒で終わるため体感影響は小さい。
+  if (modeOverwriteHistory2.length > 0) {
+    const CHUNK = 500;
+    for (let i = 0; i < modeOverwriteHistory2.length; i += CHUNK) {
+      socket.emit('modeOverwriteHistoryBatch', modeOverwriteHistory2.slice(i, i + CHUNK));
+    }
+  }
+  // 接続直後にサーバー保持中の全オブジェクト位置を配信 (新規参加者への初期状態同期)
+  for (const [name, pose] of objectPoses.entries()) {
+    socket.emit('objectPose', { name, x: pose.x, y: pose.y, z: pose.z });
+  }
+  // space3 のシーンオブジェクト (光源等) を配信
+  for (const obj of sceneObjects.values()) {
+    socket.emit('sceneObjectCreated', obj);
+  }
+  // space3 グローバル環境光の現在値
+  socket.emit('sceneAmbient', sceneAmbientConfig);
+  socket.emit('sceneDirLight', sceneDirConfig);
+  socket.emit('scenePointLight', scenePointConfig);
+  // 既存の cube 質量設定を配信
+  for (const [name, mass] of cubeMasses.entries()) {
+    socket.emit('cubeMass', { name, mass });
+  }
+  // 既存の cube ownership を配信 (非 null のみ)
+  for (const [name, owner] of cubeOwners.entries()) {
+    if (owner) socket.emit('cubeOwnership', { name, owner });
+  }
+  // 既存の cube opacity を配信
+  for (const [name, opacity] of cubeOpacities.entries()) {
+    socket.emit('cubeOpacity', { name, opacity });
+  }
+
+  socket.on('orb', (data) => {
+    if (typeof data.s === 'number' && typeof data.y === 'number' &&
+        isFinite(data.s) && isFinite(data.y)) {
+      orbState.s = data.s;
+      orbState.y = data.y;
+      socket.broadcast.emit('orb', orbState);
+    }
+  });
+
+  socket.on('pose', (pose) => {
+    const u = users.get(socket.id);
+    if (!u) return;
+    const wasFirst = !u.hasPose;
+    if (pose.role === 'camera' || pose.role === 'observer' || pose.role === 'master') u.role = pose.role;
+    if (typeof pose.x === 'number') u.x = pose.x;
+    if (typeof pose.y === 'number') u.y = pose.y;
+    if (typeof pose.z === 'number') u.z = pose.z;
+    if (typeof pose.qx === 'number') u.qx = pose.qx;
+    if (typeof pose.qy === 'number') u.qy = pose.qy;
+    if (typeof pose.qz === 'number') u.qz = pose.qz;
+    if (typeof pose.qw === 'number') u.qw = pose.qw;
+    // 塗装色更新 (sprayer のランダム色 / paint mode 変更の同期用)
+    if (typeof pose.c === 'string' && pose.c.length > 0 && pose.c.length < 16) u.color = pose.c;
+    u.hasPose = true;
+
+    // 入室時に 1 度だけ entryTag を割り当てる (#1, #2, ...)
+    //   旧: observer ロールのみ対象 → 修正: 全ロール (camera/observer/master) に付与し、
+    //       送信者自身にも 'selfEntryTag' で通知 (broadcast だけでは本人に届かないため)
+    if (!u.entryTag) {
+      observerCounter++;
+      u.entryTag = '#' + observerCounter;
+      socket.emit('selfEntryTag', { entryTag: u.entryTag });
+    }
+
+    if (wasFirst) {
+      socket.broadcast.emit('join', {
+        id: socket.id, color: u.color, role: u.role, lightOn: u.lightOn,
+        display: u.display,
+        entryTag: u.entryTag, customTags: u.customTags,
+        snapFace: u.snapFace,
+        x: u.x, y: u.y, z: u.z,
+        qx: u.qx, qy: u.qy, qz: u.qz, qw: u.qw,
+      });
+    } else {
+      socket.broadcast.emit('pose', {
+        id: socket.id, role: u.role,
+        entryTag: u.entryTag,
+        x: u.x, y: u.y, z: u.z,
+        qx: u.qx, qy: u.qy, qz: u.qz, qw: u.qw,
+        c: u.color,  // 塗装色の継続同期
+      });
+    }
+  });
+
+  // 懐中電灯 ON/OFF 同期
+  socket.on('light', (data) => {
+    const u = users.get(socket.id);
+    if (!u) return;
+    if (typeof data.on === 'boolean') u.lightOn = data.on;
+    socket.broadcast.emit('light', { id: socket.id, on: u.lightOn });
+  });
+
+  // クライアントから自身の物理ディスプレイサイズ報告
+  socket.on('displaySize', (data) => {
+    const u = users.get(socket.id);
+    if (!u) return;
+    if (typeof data.width === 'number' && data.width > 0) u.display.width = data.width;
+    if (typeof data.height === 'number' && data.height > 0) u.display.height = data.height;
+    socket.broadcast.emit('displayConfig', { id: socket.id, display: u.display });
+  });
+
+  // ディスプレイ向き / オフアクシス / サイズ 設定
+  //   - master: 任意の targetId に対し他人 / 自分の display を変更可
+  //   - non-master: targetId を省略 (= 自身) のみ許可
+  // これでオブザーバー自身の offaxis トグルもサーバーへ反映され、その後に master が
+  // controlPose+displayConfig (yaw/pitch/roll のみ) を打っても offaxis が保持される。
+  socket.on('displayConfig', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || !data) return;
+    const isMaster = (sender.role === 'master');
+    const targetId = (typeof data.targetId === 'string') ? data.targetId : socket.id;
+    if (!isMaster && targetId !== socket.id) return;  // 非 master は自分以外を変更不可
+    const target = users.get(targetId);
+    if (!target) return;
+    if (typeof data.yaw === 'number') target.display.yaw = data.yaw;
+    if (typeof data.pitch === 'number') target.display.pitch = data.pitch;
+    if (typeof data.roll === 'number') target.display.roll = data.roll;
+    if (typeof data.offaxis === 'boolean') target.display.offaxis = data.offaxis;
+    if (typeof data.width === 'number' && data.width > 0) target.display.width = data.width;
+    if (typeof data.height === 'number' && data.height > 0) target.display.height = data.height;
+    io.emit('displayConfig', { id: targetId, display: target.display });
+  });
+
+  // Master からの viewerEye 設定
+  socket.on('viewerEye', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (typeof data.x === 'number') viewerEye.x = data.x;
+    if (typeof data.y === 'number') viewerEye.y = data.y;
+    if (typeof data.z === 'number') viewerEye.z = data.z;
+    io.emit('viewerEye', viewerEye);
+  });
+
+  // スプレーイベント中継 (全クライアントに同じパルスを再生させる)
+  //   data = { x, y, z, dx, dy, dz, color, halfAngle, time }
+  socket.on('spray', (data) => {
+    if (!data || typeof data !== 'object') return;
+    socket.broadcast.emit('spray', data);
+  });
+
+  // 波紋イベント中継 (GPU 波動シミュレーション用: 発生位置 + 強度 + 時刻)
+  //   data = { u, v, strength, radius, time }
+  //   各クライアントが同一シミュレーションを走らせるので状態全体は送らない
+  socket.on('ripple', (data) => {
+    if (!data || typeof data !== 'object') return;
+    socket.broadcast.emit('ripple', data);
+  });
+
+  // master からのシェーダー制御設定 (波紋 min/max, 波速) → 全クライアントへ配信
+  socket.on('shaderConfig', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data !== 'object') return;
+    if (typeof data.rippleMinM === 'number' && isFinite(data.rippleMinM)) {
+      shaderConfig.rippleMinM = Math.max(0.05, Math.min(10, data.rippleMinM));
+    }
+    if (typeof data.rippleMaxM === 'number' && isFinite(data.rippleMaxM)) {
+      shaderConfig.rippleMaxM = Math.max(0.1, Math.min(10, data.rippleMaxM));
+    }
+    if (typeof data.waveSpeed === 'number' && isFinite(data.waveSpeed)) {
+      shaderConfig.waveSpeed = Math.max(0, Math.min(20, data.waveSpeed));
+    }
+    if (typeof data.rippleSpawnRate === 'number' && isFinite(data.rippleSpawnRate)) {
+      shaderConfig.rippleSpawnRate = Math.max(0, Math.min(20, data.rippleSpawnRate));
+    }
+    // min > max のときは自動スワップ
+    if (shaderConfig.rippleMinM > shaderConfig.rippleMaxM) {
+      const t = shaderConfig.rippleMinM;
+      shaderConfig.rippleMinM = shaderConfig.rippleMaxM;
+      shaderConfig.rippleMaxM = t;
+    }
+    io.emit('shaderConfig', shaderConfig);
+  });
+
+  // space2 オブジェクト位置同期 (誰でも emit 可 = 全クライアントで cube1 等を動かせる)
+  //   data: { name: 'cube1', x, y, z }
+  //   受信 → 保持 → 送信元以外に broadcast
+  socket.on('objectPose', (data) => {
+    if (!data || typeof data.name !== 'string') return;
+    if (typeof data.x !== 'number' || typeof data.y !== 'number' || typeof data.z !== 'number') return;
+    if (!isFinite(data.x) || !isFinite(data.y) || !isFinite(data.z)) return;
+    // ownership チェック: 送信者が cube の所有者 (cubeOwners.get(name) === socket.id) でなければ無視
+    //   → 誤って送られてきた位置を他クライアントへブロードキャストして競合を起こすのを防ぐ
+    const curOwner = cubeOwners.get(data.name);
+    if (curOwner && curOwner !== socket.id) return;
+    const pose = { x: data.x, y: data.y, z: data.z };
+    if (typeof data.qx === 'number') { pose.qx = data.qx; pose.qy = data.qy; pose.qz = data.qz; pose.qw = data.qw; }
+    objectPoses.set(data.name, pose);
+    socket.broadcast.emit('objectPose', Object.assign({ name: data.name }, pose));
+  });
+
+  // 移動 Box の ownership transfer (grab 時に送信者が宣言、全クライアントへ配信 + 保存)
+  //   ・サーバー保存で、新規参加者にも初期配信される (下記 connection 時)
+  //   ・disconnect 時に所有権を自動解放
+  socket.on('cubeOwnership', (data) => {
+    if (!data || typeof data.name !== 'string') return;
+    const owner = (typeof data.owner === 'string') ? data.owner : null;
+    if (owner && owner !== socket.id) return;   // 他人のアカウントで宣言は拒否
+    cubeOwners.set(data.name, owner);
+    io.emit('cubeOwnership', { name: data.name, owner });
+  });
+
+  // cubeHold: 掴み状態 (held) の全視点同期 — rope ビジュアライザー用
+  //   data = { name, heldBy } : heldBy は自分の socket.id または null (release)
+  //   自分の id 以外からの heldBy=非 null は拒否 (なりすまし防止)
+  socket.on('cubeHold', (data) => {
+    if (!data || typeof data.name !== 'string') return;
+    const heldBy = (typeof data.heldBy === 'string') ? data.heldBy : null;
+    if (heldBy && heldBy !== socket.id) return;
+    io.emit('cubeHold', { name: data.name, heldBy });
+  });
+
+  // cubeOpacity: cube の透過度 (0-1) 全視点同期
+  socket.on('cubeOpacity', (data) => {
+    if (!data || typeof data.name !== 'string' || typeof data.opacity !== 'number') return;
+    const o = Math.max(0, Math.min(1, data.opacity));
+    cubeOpacities.set(data.name, o);
+    io.emit('cubeOpacity', { name: data.name, opacity: o });
+  });
+
+  // Master からのオブジェクト移動感度設定 (space2 で使用)
+  socket.on('moveConfig', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data !== 'object') return;
+    if (typeof data.sensitivity === 'number' && isFinite(data.sensitivity)) {
+      moveConfig.sensitivity = Math.max(5, Math.min(500, data.sensitivity));
+    }
+    io.emit('moveConfig', moveConfig);
+  });
+
+  // Master からの FogExp2 密度設定 (space2 で使用)
+  //   0-1 の範囲でクランプ、全クライアントへ配信 (未対応クライアントは受信して無視)
+  socket.on('fogConfig', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data !== 'object') return;
+    if (typeof data.density === 'number' && isFinite(data.density)) {
+      fogConfig.density = Math.max(0, Math.min(1, data.density));
+    }
+    io.emit('fogConfig', fogConfig);
+  });
+
+  // space2 ペイントモード (master のみ変更可、全クライアントへ再配信)
+  //   data: { mode: null | 'wood' | 'river' | 'sky' }
+  socket.on('paintMode', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data) return;
+    const m = data.mode;
+    if (m !== null && m !== 'wood' && m !== 'river' && m !== 'sky') return;
+    currentPaintMode = m;
+    io.emit('paintMode', { mode: currentPaintMode });
+  });
+
+  // space3 スプレー発射 (全ロールが発火可、broadcast して全員に反映)
+  //   data: { u, v, c (hex) } — 1 件 20Hz 以下の軽量イベント想定
+  //   履歴に蓄積 (CAP 超えたら古いものから削除) → 新規接続者へのリプレイ用
+  socket.on('spray', (data) => {
+    if (!data || typeof data.u !== 'number' || typeof data.v !== 'number') return;
+    if (!(data.u >= 0 && data.u <= 1 && data.v >= 0 && data.v <= 1)) return;
+    const c = (typeof data.c === 'string') ? data.c.slice(0, 6) : 'ffffff';
+    const rec = { u: data.u, v: data.v, c };
+    sprayHistory.push(rec);
+    if (sprayHistory.length > SPRAY_HISTORY_CAP) {
+      sprayHistory.splice(0, sprayHistory.length - SPRAY_HISTORY_CAP);
+    }
+    socket.broadcast.emit('spray', rec);
+  });
+
+  // space2 専用スプレー (space3 と履歴を分離するため別イベント名)
+  //   data: { tgt, u, v, c, r?, s? }
+  //     tgt = ペイント対象のメッシュ名 ('wall-N' | 'wall-S' | 'wall-E' | 'wall-W' | 'floor-paint' | 'ceiling' 等)
+  //     u, v = 対象メッシュ標準 UV (0..1)
+  //     r = UV radius (0..1 の小数)
+  //     s = ノイズ seed
+  // 共通: 1 件 spray2 を正規化して history に push、返す (broadcast 用 rec)
+  // mode spawn 分散生成のための world 座標 (wx/wy/wz/nx/ny/nz/wr) も受信者に転送する。
+  function _normalizeSpray2(data) {
+    if (!data || typeof data.u !== 'number' || typeof data.v !== 'number') return null;
+    if (!(data.u >= 0 && data.u <= 1 && data.v >= 0 && data.v <= 1)) return null;
+    const c = (typeof data.c === 'string') ? data.c.slice(0, 6) : 'ffffff';
+    const rec = { u: data.u, v: data.v, c };
+    if (typeof data.tgt === 'string' && data.tgt.length > 0 && data.tgt.length < 64) rec.tgt = data.tgt;
+    if (typeof data.r === 'number' && data.r > 0 && data.r < 1)   rec.r = data.r;
+    if (typeof data.s === 'number' && isFinite(data.s))           rec.s = data.s >>> 0;
+    // world 座標 (mode spawn 分散生成用、各クライアントが独立に _pushPaintHit を走らせる)
+    if (typeof data.wx === 'number' && isFinite(data.wx)) rec.wx = data.wx;
+    if (typeof data.wy === 'number' && isFinite(data.wy)) rec.wy = data.wy;
+    if (typeof data.wz === 'number' && isFinite(data.wz)) rec.wz = data.wz;
+    if (typeof data.nx === 'number' && isFinite(data.nx)) rec.nx = data.nx;
+    if (typeof data.ny === 'number' && isFinite(data.ny)) rec.ny = data.ny;
+    if (typeof data.nz === 'number' && isFinite(data.nz)) rec.nz = data.nz;
+    if (typeof data.wr === 'number' && isFinite(data.wr) && data.wr > 0) rec.wr = data.wr;
+    // ペイントロール (per-camera): 'wood' | 'river' | 'sky' のみ許可。他は無視
+    if (typeof data.role === 'string' && (data.role === 'wood' || data.role === 'river' || data.role === 'sky')) {
+      rec.role = data.role;
+    }
+    return rec;
+  }
+  function _pushSpray2History(rec) {
+    sprayHistory2.push(rec);
+    if (sprayHistory2.length > SPRAY_HISTORY_CAP) {
+      sprayHistory2.splice(0, sprayHistory2.length - SPRAY_HISTORY_CAP);
+    }
+  }
+  socket.on('spray2', (data) => {
+    const rec = _normalizeSpray2(data);
+    if (!rec) return;
+    _pushSpray2History(rec);
+    socket.broadcast.emit('spray2', rec);
+  });
+  // バッチ版: クライアントが 50ms 窓で集約した配列を受信
+  //   consistency 優先で reliable 配信 (volatile は drop による状態不一致を招くため廃止)
+  socket.on('spray2Batch', (list) => {
+    if (!Array.isArray(list) || list.length === 0) return;
+    if (list.length > 256) list = list.slice(0, 256);  // DoS 保険
+    const accepted = [];
+    for (const d of list) {
+      const rec = _normalizeSpray2(d);
+      if (rec) { _pushSpray2History(rec); accepted.push(rec); }
+    }
+    if (accepted.length) socket.broadcast.emit('spray2Batch', accepted);
+  });
+  // space2 専用リセット (アトラスのみ)
+  socket.on('resetAtlas2', () => {
+    sprayHistory2 = [];
+    modeSpawnHistory2 = [];
+    modeOverwriteHistory2 = [];
+    io.emit('resetAtlas2', { t: Date.now() });
+    io.emit('resetModeSpawn', { t: Date.now() });
+  });
+
+  // space2 モード派生オブジェクト発生イベント (wood/river/sky 統合)
+  //   data: { mode, x,y,z, nx,ny,nz, r }
+  function _normalizeModeSpawn(data) {
+    if (!data || typeof data.mode !== 'string' || !MODE_SPAWN_ALLOWED.has(data.mode)) return null;
+    if (typeof data.x !== 'number' || typeof data.y !== 'number' || typeof data.z !== 'number') return null;
+    if (typeof data.r !== 'number' || !(data.r > 0 && data.r < 1)) return null;
+    return {
+      mode: data.mode,
+      x: data.x, y: data.y, z: data.z,
+      nx: (typeof data.nx === 'number') ? data.nx : 0,
+      ny: (typeof data.ny === 'number') ? data.ny : 1,
+      nz: (typeof data.nz === 'number') ? data.nz : 0,
+      r: data.r,
+    };
+  }
+  function _pushModeSpawnHistory(rec) {
+    modeSpawnHistory2.push(rec);
+    if (modeSpawnHistory2.length > MODE_SPAWN_HISTORY_CAP) {
+      modeSpawnHistory2.splice(0, modeSpawnHistory2.length - MODE_SPAWN_HISTORY_CAP);
+    }
+  }
+  socket.on('modeSpawn', (data) => {
+    const rec = _normalizeModeSpawn(data);
+    if (!rec) return;
+    _pushModeSpawnHistory(rec);
+    socket.broadcast.emit('modeSpawn', rec);
+  });
+  // バッチ版 (sprayer が 100ms 窓で集約)
+  socket.on('modeSpawnBatch', (list) => {
+    if (!Array.isArray(list) || list.length === 0) return;
+    if (list.length > 1024) list = list.slice(0, 1024);
+    const accepted = [];
+    for (const d of list) {
+      const rec = _normalizeModeSpawn(d);
+      if (rec) { _pushModeSpawnHistory(rec); accepted.push(rec); }
+    }
+    if (accepted.length) socket.broadcast.emit('modeSpawnBatch', accepted);
+  });
+
+  // space2 モード塗り替え (他モード voxel フェードアウト)
+  //   data: { mode, ix, iy, iz } — 整数ボクセル座標
+  function _normalizeModeOverwrite(data) {
+    if (!data || typeof data.mode !== 'string' || !MODE_SPAWN_ALLOWED.has(data.mode)) return null;
+    if (typeof data.ix !== 'number' || typeof data.iy !== 'number' || typeof data.iz !== 'number') return null;
+    if (!isFinite(data.ix) || !isFinite(data.iy) || !isFinite(data.iz)) return null;
+    return { mode: data.mode, ix: data.ix | 0, iy: data.iy | 0, iz: data.iz | 0 };
+  }
+  function _pushModeOverwriteHistory(rec) {
+    modeOverwriteHistory2.push(rec);
+    if (modeOverwriteHistory2.length > MODE_OVERWRITE_HISTORY_CAP) {
+      modeOverwriteHistory2.splice(0, modeOverwriteHistory2.length - MODE_OVERWRITE_HISTORY_CAP);
+    }
+  }
+  socket.on('modeOverwrite', (data) => {
+    const rec = _normalizeModeOverwrite(data);
+    if (!rec) return;
+    _pushModeOverwriteHistory(rec);
+    socket.broadcast.emit('modeOverwrite', rec);
+  });
+  // バッチ版
+  socket.on('modeOverwriteBatch', (list) => {
+    if (!Array.isArray(list) || list.length === 0) return;
+    if (list.length > 1024) list = list.slice(0, 1024);
+    const accepted = [];
+    for (const d of list) {
+      const rec = _normalizeModeOverwrite(d);
+      if (rec) { _pushModeOverwriteHistory(rec); accepted.push(rec); }
+    }
+    if (accepted.length) socket.broadcast.emit('modeOverwriteBatch', accepted);
+  });
+
+  // master のみ: モード派生オブジェクトを一括リセット
+  socket.on('resetModeSpawn', () => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    modeSpawnHistory2 = [];
+    modeOverwriteHistory2 = [];
+    io.emit('resetModeSpawn', { t: Date.now() });
+  });
+
+  // space3 リセット (master 専用: 塗り + cube 位置を全クライアントで一括リセット)
+  socket.on('resetSpace', () => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    sprayHistory = [];
+    // objectPoses (cube 位置の最新スナップショット) も消す → 新規接続者も初期位置になる
+    for (const key of Array.from(objectPoses.keys())) {
+      if (key && key.indexOf('cube') === 0) objectPoses.delete(key);
+    }
+    // ownership もクリア
+    if (typeof cubeOwners !== 'undefined') {
+      for (const key of Array.from(cubeOwners.keys())) {
+        if (key && key.indexOf('cube') === 0) cubeOwners.set(key, null);
+      }
+    }
+    io.emit('resetSpace', { t: Date.now() });
+  });
+
+  // space3 検証用トグル (master → 全クライアント配信)
+  //   data: { effect: 1|2|3, on: boolean }
+  socket.on('effectState', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender) {
+      console.log('[effectState] rejected: sender not found', socket.id);
+      return;
+    }
+    if (sender.role !== 'master' && sender.role !== 'snap-panel') {
+      console.log('[effectState] rejected: role =', sender.role, 'socket =', socket.id);
+      return;
+    }
+    if (!data || typeof data !== 'object') return;
+    const n = data.effect;
+    if (n !== 1 && n !== 2 && n !== 3 && n !== 4 && n !== 5 && n !== 6 && n !== 7 && n !== 8 && n !== 9 && n !== 10 && n !== 11) return;
+    effectState[n] = !!data.on;
+    console.log('[effectState] accepted: 効果' + n + ' →', effectState[n], '(from role=' + sender.role + ')');
+    io.emit('effectState', { effect: n, on: effectState[n] });
+  });
+
+  // 効果10 環境エネルギー系: Energy/Tension/Flow 値を他クライアントへ中継 (1Hz 想定)
+  //   data: { e, t, f } (各 0-1)
+  //   → 他クライアント (自身を除く) へ 'envParams' broadcast
+  //   送信者 socket.id を付与して受信側でクライアント別管理
+  socket.on('envParams', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const e = Number(data.e), t = Number(data.t), f = Number(data.f);
+    if (!isFinite(e) || !isFinite(t) || !isFinite(f)) return;
+    const eC = Math.max(0, Math.min(1, e));
+    const tC = Math.max(0, Math.min(1, t));
+    const fC = Math.max(0, Math.min(1, f));
+    socket.broadcast.emit('envParams', { id: socket.id, e: eC, t: tC, f: fC });
+  });
+
+  // /space2/youtube 等の専用クライアントが発信する site インタラクション
+  //   data: { action: 'video-select'|'logo-tap'|'category'|'nav'|'recommendation-select'|'search'|'scroll', site, videoId?, category?, target?, query?, t? }
+  //   → 他クライアント (送信者を除く) へ 'siteAction' broadcast
+  //   マスター / オブザーバーが受信し、可視化・Energy ブースト等に使用
+  const ALLOWED_SITE_ACTIONS = new Set([
+    'video-select', 'logo-tap', 'category', 'nav', 'recommendation-select', 'search', 'scroll', 'generic'
+  ]);
+  socket.on('siteAction', (data) => {
+    if (!data || typeof data !== 'object') return;
+    if (typeof data.action !== 'string' || !ALLOWED_SITE_ACTIONS.has(data.action)) return;
+    const site = (typeof data.site === 'string' && data.site.length <= 32) ? data.site : 'unknown';
+    const relayed = {
+      clientId: socket.id,
+      site: site,
+      action: data.action,
+      t: Number(data.t) || Date.now(),
+    };
+    // 任意フィールド (型チェック + 長さ制限)
+    if (typeof data.videoId === 'number' && isFinite(data.videoId)) relayed.videoId = data.videoId;
+    if (typeof data.category === 'string' && data.category.length <= 64) relayed.category = data.category;
+    if (typeof data.target === 'string' && data.target.length <= 64) relayed.target = data.target;
+    if (typeof data.query === 'string' && data.query.length <= 80) relayed.query = data.query;
+    if (typeof data.title === 'string' && data.title.length <= 120) relayed.title = data.title;
+    socket.broadcast.emit('siteAction', relayed);
+  });
+
+  // snap パネルからの identify — role を 'snap-panel' に設定して effectState 送信権限を付与
+  socket.on('identify', (data) => {
+    const u = users.get(socket.id);
+    if (!u) return;
+    if (data && data.role === 'snap-panel') {
+      u.role = 'snap-panel';
+      console.log('[identify] socket', socket.id, '→ role=snap-panel');
+    }
+  });
+
+  // Master からの周回速度設定
+  //   各倍率変更時、その時点の累積位相を凍結し新しい factor / t0 で次区間を開始する。
+  //   これにより周回位置が変更前後で「飛ばず」連続し、新規参加クライアントも同じ位相を再現できる。
+  socket.on('orbitSpeed', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data !== 'object') return;
+    const now = Date.now();
+    function applyChange(key, newFactor) {
+      const s = orbitState[key];
+      if (!s) return;
+      // 直前まで factor で進めた分を phase に積み上げる
+      s.phase = s.phase + s.factor * (now - s.t0) / 1000;
+      s.t0 = now;
+      s.factor = newFactor;
+    }
+    if (typeof data.whale === 'number' && isFinite(data.whale)) applyChange('whale', data.whale);
+    if (typeof data.fox   === 'number' && isFinite(data.fox))   applyChange('fox',   data.fox);
+    if (typeof data.human === 'number' && isFinite(data.human)) applyChange('human', data.human);
+    io.emit('orbitSpeed', orbitSpeedsBroadcastObj());
+  });
+
+  // Master ロールからの強制ポーズ制御 → 全クライアントへ forcePose 配信
+  // 対象クライアント自身も受け取り、自分の camera をそこにスナップする
+  socket.on('controlPose', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return; // master 以外は無視
+    if (!data || typeof data.targetId !== 'string') return;
+    const target = users.get(data.targetId);
+    if (!target) return;
+    if (typeof data.x === 'number') target.x = data.x;
+    if (typeof data.y === 'number') target.y = data.y;
+    if (typeof data.z === 'number') target.z = data.z;
+    if (typeof data.qx === 'number') target.qx = data.qx;
+    if (typeof data.qy === 'number') target.qy = data.qy;
+    if (typeof data.qz === 'number') target.qz = data.qz;
+    if (typeof data.qw === 'number') target.qw = data.qw;
+    io.emit('forcePose', {
+      id: data.targetId,
+      x: target.x, y: target.y, z: target.z,
+      qx: target.qx, qy: target.qy, qz: target.qz, qw: target.qw,
+    });
+  });
+
+  // Master からのカスタムタグ付け外し (ALLOWED_CUSTOM_TAGS のみ受付)
+  //   data: { targetId, tag: 'hole_test', on: true/false }
+  //   結果は全クライアントに 'avatarTag' で配信 (各クライアントは自身の avatar 記録を更新)
+  socket.on('avatarTag', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender) return;
+    if (!data || typeof data.targetId !== 'string' || typeof data.tag !== 'string') return;
+    if (!ALLOWED_CUSTOM_TAGS.has(data.tag)) return;
+    // master 以外の送信は、自分自身への plate1/plate2/top/left/right のセルフタグに限定許可
+    const SELF_ALLOWED = new Set(['plate1', 'plate2', 'top', 'left', 'right', 'snap']);
+    if (sender.role !== 'master') {
+      if (data.targetId !== socket.id) return;
+      if (!SELF_ALLOWED.has(data.tag)) return;
+    }
+    const target = users.get(data.targetId);
+    if (!target) return;
+    target.customTags = target.customTags || [];
+    const on = !!data.on;
+    const idx = target.customTags.indexOf(data.tag);
+    if (on && idx < 0) target.customTags.push(data.tag);
+    if (!on && idx >= 0) target.customTags.splice(idx, 1);
+    io.emit('avatarTag', {
+      id: data.targetId, tag: data.tag, on,
+      tags: target.customTags.slice(),
+    });
+  });
+
+  // snap タグ ON クライアントが現在スナップ中の壁面を報告 (未スナップは face=null)
+  //   data: { face: '+X' | ... | null }
+  //   → 全クライアントへ 'snapFace' broadcast (スナップパネル UI の描画用)
+  socket.on('snapFace', (data) => {
+    const u = users.get(socket.id);
+    if (!u) return;
+    const face = (data && typeof data.face === 'string') ? data.face : null;
+    if (face !== null && !ALLOWED_SNAP_FACES.has(face)) return;
+    u.snapFace = face;
+    io.emit('snapFace', { id: socket.id, face });
+  });
+
+  // スナップパネルから特定クライアントへの位置強制
+  //   data: { targetId, face, u, v }
+  //     - face: '+X' | '-X' | '+Y' | '-Y' | '+Z' | '-Z'
+  //     - u, v: 壁面上の接線座標 (世界座標、壁面範囲内)
+  //   → 対象クライアントにのみ 'forceSnapPos' を送信
+  socket.on('forceSnapPos', (data) => {
+    if (!data || typeof data.targetId !== 'string') return;
+    if (!ALLOWED_SNAP_FACES.has(data.face)) return;
+    const u = Number(data.u), v = Number(data.v);
+    if (!isFinite(u) || !isFinite(v)) return;
+    const target = users.get(data.targetId);
+    if (!target) return;
+    io.to(data.targetId).emit('forceSnapPos', { face: data.face, u, v });
+  });
+
+  // スナップパネルから特定クライアントへのディスプレイサイズ強制
+  //   data: { targetId, width, height } (単位 m、0 < v ≦ 10)
+  //   → 対象クライアントにのみ 'forceDisplaySize' を送信
+  //   対象側は myDisplay 更新 + localStorage 永続化 + 既存 displaySize ブロードキャスト経路で全同期
+  socket.on('forceDisplaySize', (data) => {
+    if (!data || typeof data.targetId !== 'string') return;
+    const width = Number(data.width), height = Number(data.height);
+    if (!isFinite(width)  || width  <= 0 || width  > 10) return;
+    if (!isFinite(height) || height <= 0 || height > 10) return;
+    const target = users.get(data.targetId);
+    if (!target) return;
+    io.to(data.targetId).emit('forceDisplaySize', { width, height });
+  });
+
+  // Master がシーンにオブジェクト生成 (現状 type='light' のみ)
+  //   data: { type: 'light', x, y, z, tags? }
+  //   結果: sceneObjectCreated を全クライアントに配信
+  socket.on('sceneObjectCreate', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data !== 'object') return;
+    const type = (typeof data.type === 'string') ? data.type : null;
+    if (type !== 'light') return; // 現状 light のみ許可
+    sceneObjectCounter++;
+    const id = 'obj-' + sceneObjectCounter;
+    const obj = {
+      id,
+      type,
+      tags: ['light'],
+      x: (typeof data.x === 'number') ? data.x : 0,
+      y: (typeof data.y === 'number') ? data.y : 2,
+      z: (typeof data.z === 'number') ? data.z : 0,
+      config: { intensity: 0.5 },
+    };
+    sceneObjects.set(id, obj);
+    io.emit('sceneObjectCreated', obj);
+  });
+
+  // Master がシーンオブジェクトの config (光強度等) を更新
+  //   data: { id, config: { intensity } }
+  socket.on('sceneObjectConfig', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data.id !== 'string') return;
+    const obj = sceneObjects.get(data.id);
+    if (!obj) return;
+    if (data.config && typeof data.config === 'object') {
+      if (typeof data.config.intensity === 'number' && isFinite(data.config.intensity)) {
+        obj.config.intensity = Math.max(0, Math.min(1, data.config.intensity));
+      }
+    }
+    io.emit('sceneObjectUpdated', { id: obj.id, config: obj.config });
+  });
+
+  // Master がシーンオブジェクトの位置を更新 (WASD/QE 移動)
+  //   data: { id, x, y, z }
+  socket.on('sceneObjectPose', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data.id !== 'string') return;
+    const obj = sceneObjects.get(data.id);
+    if (!obj) return;
+    if (typeof data.x === 'number' && isFinite(data.x)) obj.x = data.x;
+    if (typeof data.y === 'number' && isFinite(data.y)) obj.y = data.y;
+    if (typeof data.z === 'number' && isFinite(data.z)) obj.z = data.z;
+    io.emit('sceneObjectPose', { id: obj.id, x: obj.x, y: obj.y, z: obj.z });
+  });
+
+  // Master がグローバル環境光の強度を設定 (0-1)
+  //   light タグ PointLight とは別系統。全クライアントに配信。
+  socket.on('sceneAmbient', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data.intensity !== 'number' || !isFinite(data.intensity)) return;
+    sceneAmbientConfig.intensity = Math.max(0, Math.min(1, data.intensity));
+    io.emit('sceneAmbient', sceneAmbientConfig);
+  });
+
+  // Master が平行光源 (DirectionalLight) の強度を設定 (0-3)
+  socket.on('sceneDirLight', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data.intensity !== 'number' || !isFinite(data.intensity)) return;
+    sceneDirConfig.intensity = Math.max(0, Math.min(3, data.intensity));
+    io.emit('sceneDirLight', sceneDirConfig);
+  });
+
+  // Master が PointLight の強度を設定 (0-5)
+  socket.on('scenePointLight', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data.intensity !== 'number' || !isFinite(data.intensity)) return;
+    scenePointConfig.intensity = Math.max(0, Math.min(5, data.intensity));
+    io.emit('scenePointLight', scenePointConfig);
+  });
+
+  // Master が移動 Box の質量を設定
+  //   data: { name, mass }
+  socket.on('cubeMass', (data) => {
+    const sender = users.get(socket.id);
+    if (!sender || sender.role !== 'master') return;
+    if (!data || typeof data.name !== 'string') return;
+    if (typeof data.mass !== 'number' || !isFinite(data.mass)) return;
+    const mass = Math.max(0.01, Math.min(1000, data.mass));
+    cubeMasses.set(data.name, mass);
+    io.emit('cubeMass', { name: data.name, mass });
+  });
+
+  socket.on('disconnect', () => {
+    const u = users.get(socket.id);
+    users.delete(socket.id);
+    if (u && u.hasPose) io.emit('leave', { id: socket.id });
+    // この socket が所有していた cube の ownership を解放
+    for (const [name, owner] of cubeOwners.entries()) {
+      if (owner === socket.id) {
+        cubeOwners.set(name, null);
+        io.emit('cubeOwnership', { name, owner: null });
+      }
+    }
+    console.log(`[-] ${socket.id} (total=${users.size})`);
+  });
+});
+
+function getLanIPs() {
+  const ifaces = os.networkInterfaces();
+  const ips = [];
+  for (const name of Object.keys(ifaces)) {
+    for (const iface of ifaces[name]) {
+      if (iface.family === 'IPv4' && !iface.internal) ips.push(iface.address);
+    }
+  }
+  return ips;
+}
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, '0.0.0.0', () => {
+  const lanIps = getLanIPs();
+  console.log(`\n  Shared VR Space (${scheme.toUpperCase()}) - フェーズ5 (VR+マーカー)`);
+  console.log(`  ----------------------------`);
+  console.log(`  PC:    ${scheme}://localhost:${PORT}`);
+  for (const ip of lanIps) console.log(`  スマホ: ${scheme}://${ip}:${PORT}`);
+  console.log('');
+});

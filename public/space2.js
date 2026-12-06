@@ -2976,7 +2976,7 @@
     //   仕様: Q1=5 / Q2=θ∈[15°, 60°], Δ∈±30° / Q3=固定 growth150, branching15
     //         Q4=master 計算 → サーバー経由 absolute / Q5=scale 0→1 / Q6=socket 切断時 fade-out
     //         Q7=既存 30 本と独立 / Q8=常駐
-    const SPH_VT_POOL_SIZE = 5;
+    const SPH_VT_POOL_SIZE = 15;    // Q2=a: 5 → 15 拡張 (yt + random 混在対応)
     const SPH_VT_SCALE = 0.5;            // 動的 tree のスケール (固定 30 本の 0.3 より少し大)
     const SPH_VT_FADE_IN_SEC = 0.5;      // scale 0→1
     const SPH_VT_FADE_OUT_SEC = 1.0;     // scale 1→0
@@ -3006,6 +3006,8 @@
           handle: tree, group: g, ripple: ripple,
           state: 'free',        // 'free' | 'fade-in' | 'active' | 'fade-out'
           birthT: 0, fadeStartT: 0, curScale: 0,
+          kind: 'yt',           // 'yt' | 'random'
+          videoId: null, treeId: null,
         });
       }
       if (typeof log === 'function') log('[sph-vt-pool] initialized N=' + SPH_VT_POOL_SIZE + ' (tree + ripple)', 'ok');
@@ -3057,25 +3059,32 @@
       slot.curScale = 0;
       slot.treeId = treeId;
       slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
-      // pulse 色を videoId ハッシュから決定 (Q3=b: radial wave と同色)
-      if (slot.handle.setPulseOptions && slot.videoId && typeof window.__radialColorFromVideoId === 'function') {
-        try {
-          const c = window.__radialColorFromVideoId(slot.videoId);
-          slot.handle.setPulseOptions({ color: c });
-        } catch (_) {}
+      slot.kind = (data.kind === 'random') ? 'random' : 'yt';
+      // pulse 色: random → data.color、yt → videoId ハッシュ
+      let pulseColor = null;
+      if (slot.kind === 'random' && typeof data.color === 'number') {
+        pulseColor = data.color;
+      } else if (slot.videoId && typeof window.__radialColorFromVideoId === 'function') {
+        try { pulseColor = window.__radialColorFromVideoId(slot.videoId); } catch (_) {}
       }
-      // Feature 4: ripple を tree と同じ球面位置+接線向きに配置 (初期は非表示、play 時に visible)
+      if (slot.handle.setPulseOptions && pulseColor !== null) {
+        try { slot.handle.setPulseOptions({ color: pulseColor }); } catch (_) {}
+      }
+      // Feature 4: ripple を tree と同じ球面位置+接線向きに配置
+      //   random: 即座に visible + pulse 開始 (常時 ON)
+      //   yt    : play 時に visible 化 (video 連動)
       if (slot.ripple && slot.ripple.mesh) {
-        slot.ripple.mesh.position.copy(n).multiplyScalar(R + 0.02);   // tree 根本よりわずかに浮かせる
-        slot.ripple.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);  // XY plane → sphere tangent
-        slot.ripple.mesh.visible = false;                              // play 時に可視化
-        // ripple の color も videoId ハッシュと同期
-        if (slot.videoId && typeof window.__radialColorFromVideoId === 'function') {
-          try {
-            const c = window.__radialColorFromVideoId(slot.videoId);
-            slot.ripple.material.uniforms.uColor.value.setHex(c);
-          } catch (_) {}
+        slot.ripple.mesh.position.copy(n).multiplyScalar(R + 0.02);
+        slot.ripple.mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+        slot.ripple.mesh.visible = (slot.kind === 'random');   // random は即可視
+        if (pulseColor !== null) {
+          try { slot.ripple.material.uniforms.uColor.value.setHex(pulseColor); } catch (_) {}
         }
+      }
+      // random: 即 pulse 起動 (Q7=b: 常時 pulse ON)
+      if (slot.kind === 'random' && slot.handle && slot.handle.play) {
+        try { slot.handle.stop(); slot.handle.play(); } catch (_) {}
+        if (slot.ripple && slot.ripple.material) slot.ripple.material.uniforms.uTime.value = 0;
       }
       if (typeof log === 'function') log('[sph-vt] spawn id=' + (treeId||'(none)') + ' vid=' + (slot.videoId||'(none)') + ' @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
     };
@@ -3084,9 +3093,9 @@
     //   完全一致 (spawn 時 videoId 紐付け済) を優先、無ければ最新 active tree を使用し videoId を紐付ける
     window.__sphVideoTreePlayById = function(videoId) {
       if (!videoId) return;
-      let target = _sphVideoTrees.find(t => t.videoId === videoId && t.state !== 'free');
+      let target = _sphVideoTrees.find(t => t.videoId === videoId && t.state !== 'free' && t.kind !== 'random');
       if (!target) {
-        const actives = _sphVideoTrees.filter(t => t.state !== 'free');
+        const actives = _sphVideoTrees.filter(t => t.state !== 'free' && t.kind !== 'random');
         if (actives.length === 0) return;
         actives.sort((a, b) => b.birthT - a.birthT);
         target = actives[0];
@@ -3119,7 +3128,7 @@
     };
     window.__sphVideoTreePauseById = function(videoId) {
       if (!videoId) return;
-      const target = _sphVideoTrees.find(t => t.videoId === videoId && t.handle && t.handle.pause);
+      const target = _sphVideoTrees.find(t => t.videoId === videoId && t.kind !== 'random' && t.handle && t.handle.pause);
       if (target) {
         target.handle.pause();
         // Feature 4: ripple 非表示 (Q4-D=a は同時発火 OK = pulse と独立。ここでは pulse 停止と同時に ripple も停止)
@@ -3155,6 +3164,10 @@
         if (typeof log === 'function') log('[sph-vt-cm] skip: tree not found treeId=' + treeId, 'warn');
         return;
       }
+      if (target.kind === 'random') {
+        if (typeof log === 'function') log('[sph-vt-cm] skip: random tree treeId=' + treeId, 'warn');
+        return;
+      }
       try {
         const added = target.handle.addComment(commentId);
         if (typeof log === 'function') log('[sph-vt-cm] ' + (added ? 'added' : 'skipped (dup/max)') + ' treeId=' + treeId + ' cid=' + commentId + ' total=' + target.handle.getCommentCount(), 'ok');
@@ -3174,6 +3187,10 @@
       const target = _sphVideoTrees.find(t => t.treeId === treeId && t.state !== 'free');
       if (!target) {
         if (typeof log === 'function') log('[sph-vt-rp] skip: tree not found treeId=' + treeId, 'warn');
+        return;
+      }
+      if (target.kind === 'random') {
+        if (typeof log === 'function') log('[sph-vt-rp] skip: random tree treeId=' + treeId, 'warn');
         return;
       }
       try {
@@ -3281,6 +3298,7 @@
             // Pulse も停止
             if (t.handle && t.handle.stop) t.handle.stop();
             t.videoId = null;
+            t.kind = 'yt';   // reset
           }
         }
       }
