@@ -2556,7 +2556,7 @@
       function rebuild() {
         if (disposed) return;
         for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
-        const A = clamp(cfg.growth, 0, 100) / 100, B = clamp(cfg.branching, 0, 100) / 100;
+        const A = clamp(cfg.growth, 0, 200) / 100, B = clamp(cfg.branching, 0, 200) / 100;
         const h = 0.45 + 5.8 * A, r = 0.045 + 0.48 * A, angle = clamp(cfg.angle, 0, 89) * Math.PI / 180;
         const segments = [], tips = [];
         const vec = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -2618,8 +2618,8 @@
       function setValues(growth, branching) {
         if (disposed) return;
         if (!Number.isFinite(growth) || !Number.isFinite(branching)) return;
-        cfg.growth = clamp(growth, 0, 100);
-        cfg.branching = clamp(branching, 0, 100);
+        cfg.growth = clamp(growth, 0, 200);
+        cfg.branching = clamp(branching, 0, 200);
         rebuild();
       }
       function setOptions(next) {
@@ -2714,6 +2714,112 @@
     window.__setSphBranching = function(v) {
       _sphWorld.branching = Math.max(0, Math.min(100, +v || 0));
       _sphRebuildTreesDebounced();
+    };
+
+    // ===== 球体モード 動的 TreeVoxel プール (N=5) =====
+    //   /youtube 入室時に 1 本ずつスポーン (視線方向の球面上)
+    //   仕様: Q1=5 / Q2=θ∈[15°, 60°], Δ∈±30° / Q3=固定 growth150, branching15
+    //         Q4=master 計算 → サーバー経由 absolute / Q5=scale 0→1 / Q6=socket 切断時 fade-out
+    //         Q7=既存 30 本と独立 / Q8=常駐
+    const SPH_VT_POOL_SIZE = 5;
+    const SPH_VT_SCALE = 0.5;            // 動的 tree のスケール (固定 30 本の 0.3 より少し大)
+    const SPH_VT_FADE_IN_SEC = 0.5;      // scale 0→1
+    const SPH_VT_FADE_OUT_SEC = 1.0;     // scale 1→0
+    const _sphVideoTrees = [];           // [{ handle, group, state, birthT, fadeStartT, curScale }]
+
+    (function _buildSphVideoTreePool() {
+      for (let i = 0; i < SPH_VT_POOL_SIZE; i++) {
+        const tree = _createTree(THREE, { growth: 150, branching: 15 });
+        const g = tree.group;
+        g.name = 'sph-video-tree-' + i;
+        g.visible = false;
+        g.scale.setScalar(0);
+        scene.add(g);
+        _sphVideoTrees.push({
+          handle: tree, group: g,
+          state: 'free',        // 'free' | 'fade-in' | 'active' | 'fade-out'
+          birthT: 0, fadeStartT: 0, curScale: 0,
+        });
+      }
+      if (typeof log === 'function') log('[sph-vt-pool] initialized N=' + SPH_VT_POOL_SIZE, 'ok');
+    })();
+
+    // 球体モード: master が /youtube 入室受信時に呼ぶ座標計算 → tree-spawn-sphere emit
+    //   自身の normal + forward を基に角度 θ (15〜60°) + Δ (±30°) 回転で新 normal を算出
+    function _sphComputeSpawnNormal() {
+      const n0 = _sphWorld.normal.clone();
+      const fwd = _sphWorld.forward.clone();
+      const axis = new THREE.Vector3().crossVectors(n0, fwd).normalize();
+      if (axis.lengthSq() < 1e-6) return n0;    // forward が normal と並行なら中心に
+      const theta = THREE.MathUtils.degToRad(15 + Math.random() * 45);    // 15〜60°
+      const deltaYaw = THREE.MathUtils.degToRad((Math.random() - 0.5) * 60); // ±30°
+      const n1 = n0.clone().applyAxisAngle(axis, theta);
+      n1.applyAxisAngle(n0, deltaYaw);
+      return n1.normalize();
+    }
+
+    // 全クライアントで共通に呼ばれるスポーンロジック (絶対座標受信)
+    window.__sphVideoTreeSpawn = function(data) {
+      if (window.__sceneMode !== 'sphere') return;
+      if (!data || typeof data.nx !== 'number' || typeof data.ny !== 'number' || typeof data.nz !== 'number') return;
+      const n = new THREE.Vector3(data.nx, data.ny, data.nz).normalize();
+      // プール空きを探す、無ければ 'active' で最も古いものを置換
+      let slot = _sphVideoTrees.find(t => t.state === 'free');
+      if (!slot) {
+        slot = _sphVideoTrees.reduce((o, t) => (o && o.birthT < t.birthT) ? o : t, _sphVideoTrees[0]);
+        slot.state = 'free';   // 即時再利用 (fade-out 中でも OK)
+      }
+      const growth = (typeof data.growth === 'number') ? data.growth : 150;
+      const branching = (typeof data.branching === 'number') ? data.branching : 15;
+      try { slot.handle.setValues(growth, branching); } catch (_) {}
+      const R = _sphWorld.R;
+      const up = new THREE.Vector3(0, 1, 0);
+      slot.group.position.copy(n).multiplyScalar(R);
+      slot.group.quaternion.setFromUnitVectors(up, n);
+      slot.group.visible = true;
+      slot.group.scale.setScalar(0);
+      slot.state = 'fade-in';
+      slot.birthT = performance.now() / 1000;
+      slot.fadeStartT = slot.birthT;
+      slot.curScale = 0;
+      if (typeof log === 'function') log('[sph-vt] spawn @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
+    };
+
+    // scale アニメ tick (全プール毎フレーム処理)
+    window.__sphVideoTreeTick = function(dt) {
+      if (window.__sceneMode !== 'sphere') return;
+      const now = performance.now() / 1000;
+      for (const t of _sphVideoTrees) {
+        if (t.state === 'fade-in') {
+          const p = Math.min(1, (now - t.fadeStartT) / SPH_VT_FADE_IN_SEC);
+          t.curScale = SPH_VT_SCALE * p;
+          t.group.scale.setScalar(t.curScale);
+          if (p >= 1) t.state = 'active';
+        } else if (t.state === 'fade-out') {
+          const p = Math.min(1, (now - t.fadeStartT) / SPH_VT_FADE_OUT_SEC);
+          t.curScale = SPH_VT_SCALE * (1 - p);
+          t.group.scale.setScalar(Math.max(0, t.curScale));
+          if (p >= 1) {
+            t.state = 'free';
+            t.group.visible = false;
+            t.group.scale.setScalar(0);
+          }
+        }
+      }
+    };
+
+    // 通信切断時に全 active tree を fade-out (Q6)
+    window.__sphVideoTreeFadeOutAll = function() {
+      const now = performance.now() / 1000;
+      let cnt = 0;
+      for (const t of _sphVideoTrees) {
+        if (t.state === 'fade-in' || t.state === 'active') {
+          t.state = 'fade-out';
+          t.fadeStartT = now;
+          cnt++;
+        }
+      }
+      if (cnt > 0 && typeof log === 'function') log('[sph-vt] fade-out ' + cnt + ' trees (disconnect)', 'warn');
     };
 
     // sphere world 系の object 名 prefix (非表示対象から除外)
@@ -9212,6 +9318,8 @@
         document.getElementById('conn-pill').classList.remove('ok');
         document.getElementById('conn-text').textContent = '切断';
         log('socket disconnected', 'err');
+        // 球体モード動的 TreeVoxel: 切断時に全 active を fade-out (Q6)
+        if (typeof window.__sphVideoTreeFadeOutAll === 'function') window.__sphVideoTreeFadeOutAll();
       });
 
       socket.on('init', (data) => {
@@ -9660,6 +9768,27 @@
             window.__videoCubeSpeed(data);
           } else if (act === 'cube-despawn' && typeof window.__videoCubeDespawn === 'function') {
             window.__videoCubeDespawn(data);
+          } else if (act === 'youtube-enter') {
+            // /youtube 入室 → 球体モードかつ master のみ座標計算して tree-spawn-sphere emit
+            if (window.__sceneMode === 'sphere' && typeof ROLE !== 'undefined' && ROLE === 'master'
+                && typeof _sphComputeSpawnNormal === 'function' && socket && socket.connected) {
+              const n = _sphComputeSpawnNormal();
+              socket.emit('siteAction', {
+                action: 'tree-spawn-sphere',
+                site: 'space2',
+                nx: n.x, ny: n.y, nz: n.z,
+                growth: 150, branching: 15,
+                t: Date.now(),
+              });
+              // master 自身も見えるよう即時呼出 (broadcast は送信者を除外するため)
+              if (typeof window.__sphVideoTreeSpawn === 'function') {
+                window.__sphVideoTreeSpawn({ nx: n.x, ny: n.y, nz: n.z, growth: 150, branching: 15 });
+              }
+              log('[sph-vt] master computed spawn @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ')', 'ok');
+            }
+          } else if (act === 'tree-spawn-sphere') {
+            // 全クライアント: 絶対座標受信してプール配置
+            if (typeof window.__sphVideoTreeSpawn === 'function') window.__sphVideoTreeSpawn(data);
           } else if (act === 'channel-subscribe') {
             // チャンネル登録 (新規 ON) → 原点から orange radial wave
             if (typeof window.__fireRadialPulse === 'function') {
@@ -10107,6 +10236,7 @@
     if (typeof window.__cubeRippleUpdate === 'function') updaters.push(window.__cubeRippleUpdate);
     if (typeof window.__videoCubeRippleUpdate === 'function') updaters.push(window.__videoCubeRippleUpdate);
     if (typeof window.__sphWorldTick === 'function') updaters.push(window.__sphWorldTick);
+    if (typeof window.__sphVideoTreeTick === 'function') updaters.push(window.__sphVideoTreeTick);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
     if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用

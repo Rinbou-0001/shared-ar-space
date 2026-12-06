@@ -635,6 +635,12 @@
         myId = socket.id;
         setStatus('接続済 #' + socket.id.slice(0, 6));
         log('socket connected: ' + socket.id);
+        // 球体モード用: /youtube 入室時に youtube-enter 発火 (master が受けて TreeVoxel spawn 計算)
+        //   接続成立後 1 回だけ emit (平面モード時は無視される)
+        try {
+          emitSiteAction({ action: 'youtube-enter', target: 'init' });
+          log('youtube-enter emitted');
+        } catch (_) {}
       });
       socket.on('disconnect', () => {
         setStatus('切断');

@@ -640,7 +640,9 @@ io.on('connection', (socket) => {
     // /space2/x ボタン別タップ (like / repost / follow) — radial wave 他クライアント発火用
     'x-like', 'x-repost', 'x-follow',
     // 効果15 情報空間360 ライブ投稿 (post 内容は data.payload に JSON)
-    'info360-post'
+    'info360-post',
+    // 球体モード 動的 TreeVoxel: /youtube 入室時トリガー + master が座標計算して broadcast
+    'youtube-enter', 'tree-spawn-sphere'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -662,6 +664,12 @@ io.on('connection', (socket) => {
     if (typeof data.posX === 'number' && isFinite(data.posX)) relayed.posX = data.posX;
     if (typeof data.posZ === 'number' && isFinite(data.posZ)) relayed.posZ = data.posZ;
     if (typeof data.speed === 'number' && isFinite(data.speed)) relayed.speed = Math.max(0, Math.min(5, data.speed));
+    // tree-spawn-sphere 用: 球面上の normal 単位ベクトル + growth/branching
+    if (typeof data.nx === 'number' && isFinite(data.nx)) relayed.nx = Math.max(-1.5, Math.min(1.5, data.nx));
+    if (typeof data.ny === 'number' && isFinite(data.ny)) relayed.ny = Math.max(-1.5, Math.min(1.5, data.ny));
+    if (typeof data.nz === 'number' && isFinite(data.nz)) relayed.nz = Math.max(-1.5, Math.min(1.5, data.nz));
+    if (typeof data.growth === 'number' && isFinite(data.growth))    relayed.growth    = Math.max(0, Math.min(200, data.growth));
+    if (typeof data.branching === 'number' && isFinite(data.branching)) relayed.branching = Math.max(0, Math.min(200, data.branching));
     // info360-post 用 payload (ライブ投稿の JSON オブジェクト、長さ制限付き)
     if (data.payload && typeof data.payload === 'object') {
       try {
