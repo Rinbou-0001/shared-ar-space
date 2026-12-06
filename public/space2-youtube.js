@@ -369,16 +369,25 @@
         return;
       }
     }, true);
-    // コメント投稿 submit 捕捉 — watch / shorts の [data-comment] form を監視
-    //   youtube-ui-study/js/app.js:79 が本来の送信処理。capture-phase で先取りして INFO360 送信
+    // コメント投稿 submit 捕捉 — v7 対応: [data-yt-comment] form を監視 (返信は除外)
+    //   youtube-ui-study v7 のコメントは [data-yt-comment] + data-parent (返信時は親コメント id)
+    //   通常コメントのみ INFO360 へ送信 (返信は Q2=b 指示で無視)
     doc.addEventListener('submit', (e) => {
       try {
         const f = e.target;
-        if (!f || !f.matches || !f.matches('[data-comment]')) return;
+        if (!f || !f.matches) return;
+        const isYt = f.matches('[data-yt-comment]');
+        const isLegacy = f.matches('[data-comment]');     // 旧互換 (v5 以前)
+        if (!isYt && !isLegacy) return;
+        const parent = isYt ? (f.getAttribute('data-parent') || '') : '';
+        if (parent) {
+          log('comment-submit skipped (reply, parent=' + parent.slice(0, 12) + ')');
+          return;      // Q2=b: 返信コメントは INFO360 送信しない
+        }
         const input = f.elements && f.elements.comment;
         const text = (input && input.value || '').trim();
         if (!text) return;
-        const vid = f.getAttribute('data-comment') || '';
+        const vid = isYt ? (f.getAttribute('data-yt-comment') || '') : (f.getAttribute('data-comment') || '');
         emitSiteAction({
           action: 'info360-post',
           payload: {
