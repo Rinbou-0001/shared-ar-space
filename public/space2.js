@@ -2597,7 +2597,14 @@
             dummy.position.copy(item.p); dummy.quaternion.copy(item.q); dummy.scale.copy(item.s);
             dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
           });
-          mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere();
+          mesh.instanceMatrix.needsUpdate = true;
+          // Three.js r150 では InstancedMesh.computeBoundingSphere が未定義
+          //   → frustum culling は無効化して bounding sphere 不要にする
+          if (typeof mesh.computeBoundingSphere === 'function') {
+            try { mesh.computeBoundingSphere(); } catch (_) { mesh.frustumCulled = false; }
+          } else {
+            mesh.frustumCulled = false;
+          }
           group.add(mesh); meshes.push(mesh);
         }
         instance(geometry, material, transforms);
@@ -9402,6 +9409,7 @@
       });
       // space3 グローバル環境光 (light タグ PointLight とは別系統): master スライダー変更 → 全クライアント配信
       socket.on('sceneAmbient', (data) => {
+        if (window.__sceneMode === 'sphere') return;   // 球体モード中は平面光源制御を無視 (背景書換えも含む)
         if (!data || typeof data.intensity !== 'number') return;
         const v = Math.max(0, Math.min(1, data.intensity));
         // ambient の実効値を 0.75 で capping: linear tone mapping 下で ambient=1 だと
