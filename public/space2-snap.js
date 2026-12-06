@@ -945,7 +945,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 65, sphBranching: 55 };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);
@@ -998,6 +998,24 @@
         sendCfg();
       });
     }
+    const sphGEl = document.getElementById('style-sph-growth');
+    const sphGVal = document.getElementById('style-sph-growth-val');
+    if (sphGEl) {
+      sphGEl.addEventListener('input', () => {
+        cfg.sphGrowth = Number(sphGEl.value);
+        if (sphGVal) sphGVal.textContent = sphGEl.value;
+        sendCfg();
+      });
+    }
+    const sphBEl = document.getElementById('style-sph-branching');
+    const sphBVal = document.getElementById('style-sph-branching-val');
+    if (sphBEl) {
+      sphBEl.addEventListener('input', () => {
+        cfg.sphBranching = Number(sphBEl.value);
+        if (sphBVal) sphBVal.textContent = sphBEl.value;
+        sendCfg();
+      });
+    }
     // サーバーから styleConfig 受信 → UI を同期
     if (window.__i360Socket) {
       window.__i360Socket.on('styleConfig', (data) => {
@@ -1027,6 +1045,16 @@
           cfg.sphOverview = data.sphOverview;
           if (sphOEl) sphOEl.checked = data.sphOverview;
           if (sphOVal) sphOVal.textContent = data.sphOverview ? 'ON' : 'OFF';
+        }
+        if (typeof data.sphGrowth === 'number') {
+          cfg.sphGrowth = data.sphGrowth;
+          if (sphGEl) sphGEl.value = String(data.sphGrowth);
+          if (sphGVal) sphGVal.textContent = String(data.sphGrowth);
+        }
+        if (typeof data.sphBranching === 'number') {
+          cfg.sphBranching = data.sphBranching;
+          if (sphBEl) sphBEl.value = String(data.sphBranching);
+          if (sphBVal) sphBVal.textContent = String(data.sphBranching);
         }
       });
     }

@@ -2516,10 +2516,12 @@
     const _sphWorld = {
       active: false, mode: 0, blend: 0,     // mode: 0=first-person, 1=overview
       R: 10, fov: 90,
+      growth: 65, branching: 55,            // TreeVoxel パラメータ (STYLE 連動)
+      TREE_SCALE: 0.3,                      // Q5=b: 木全体を 30% スケール
       normal: new THREE.Vector3(0, 1, 0),
       forward: new THREE.Vector3(0, 0, -1),
       pitch: 0,
-      pivot: null, planet: null, grid: null, buildings: [],
+      pivot: null, planet: null, grid: null, buildings: [],   // buildings = [{ handle, n }]
       hemi: null, sun: null,
       // 退避 (OFF 復元用)
       priorBg: null, priorFov: null, priorFog: null,
@@ -2527,6 +2529,103 @@
       priorCameraUp: new THREE.Vector3(0, 1, 0),
     };
     const _sphKeys = new Set();
+
+    // ===== TreeVoxel (inline 移植、Claude参照/TreeVoxel.js) =====
+    //   export を外し、createTree をローカル関数として埋込
+    //   Procedural voxel tree: InstancedMesh で枝 + 葉を描画 (1 本 = 2 drawcall)
+    function _createTree(THREE, options) {
+      options = options || {};
+      const group = new THREE.Group();
+      const cfg = Object.assign({
+        growth: 65, branching: 55, angle: 42, leaves: true,
+        color: 0x438dc5, leafColor: 0x65c9e9,
+      }, options);
+      const material = new THREE.MeshStandardMaterial({ color: cfg.color, roughness: 0.8 });
+      const leafMaterial = new THREE.MeshStandardMaterial({ color: cfg.leafColor });
+      const geometry = new THREE.BoxGeometry(1, 1, 1);
+      const leafGeometry = new THREE.BoxGeometry(1, 1, 1);
+      const dummy = new THREE.Object3D(), up = new THREE.Vector3(0, 1, 0);
+      const clamp = (v, mn, mx) => Math.max(mn, Math.min(mx, v));
+      const rand = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+      let meshes = [], disposed = false;
+      function rebuild() {
+        if (disposed) return;
+        for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
+        const A = clamp(cfg.growth, 0, 100) / 100, B = clamp(cfg.branching, 0, 100) / 100;
+        const h = 0.45 + 5.8 * A, r = 0.045 + 0.48 * A, angle = clamp(cfg.angle, 0, 89) * Math.PI / 180;
+        const segments = [], tips = [];
+        const vec = (x, y, z) => new THREE.Vector3(x, y, z);
+        function branch(a, d, len, rad, depth, seed) {
+          const b = a.clone().addScaledVector(d, len); segments.push({ a, b, r: rad });
+          if (depth >= 1 + Math.floor(B * 3.99) || len < 0.14) { tips.push(b); return; }
+          const n = 2 + Math.floor(B * 1.99);
+          const u = new THREE.Vector3().crossVectors(d, Math.abs(d.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
+          const v = new THREE.Vector3().crossVectors(d, u).normalize();
+          for (let i = 0; i < n; i++) {
+            const phase = i * 2 * Math.PI / n + rand(seed) * 2 * Math.PI;
+            const theta = angle * (0.7 + rand(seed + i + 2) * 0.5);
+            const side = u.clone().multiplyScalar(Math.cos(phase)).addScaledVector(v, Math.sin(phase));
+            const dir = d.clone().multiplyScalar(Math.cos(theta)).addScaledVector(side, Math.sin(theta)).normalize();
+            branch(b, dir, len * (0.55 + rand(seed + i) * 0.13), rad * 0.53, depth + 1, seed * 5 + i + 1);
+          }
+        }
+        segments.push({ a: vec(0, 0, 0), b: vec(0, h, 0), r });
+        const count = Math.floor(B * 10);
+        for (let i = 0; i < count; i++) {
+          const level = (i + 0.8) / (count + 0.8), az = i * 2.39996;
+          branch(
+            vec(0, h * (0.24 + 0.72 * level), 0),
+            vec(Math.cos(az) * Math.sin(angle), Math.cos(angle), Math.sin(az) * Math.sin(angle)).normalize(),
+            (1.1 + 1.9 * A) * (1 - level * 0.45),
+            r * 0.42 * (1 - level * 0.4),
+            1, i + 11
+          );
+        }
+        const transforms = [];
+        for (const s of segments) {
+          const d = s.b.clone().sub(s.a), len = d.length();
+          const size = Math.max(0.085, s.r * 1.35), n = Math.min(65, Math.ceil(len / size));
+          for (let k = 0; k < n; k++) {
+            const t = (k + 0.5) / n, sz = Math.max(0.055, s.r * (1 - 0.52 * t) * 1.2);
+            transforms.push({ p: s.a.clone().addScaledVector(d, t), q: new THREE.Quaternion(), s: vec(sz, Math.max(sz, len / n), sz) });
+          }
+        }
+        function instance(geo, mat, items) {
+          if (!items.length) return;
+          const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+          items.forEach((item, i) => {
+            dummy.position.copy(item.p); dummy.quaternion.copy(item.q); dummy.scale.copy(item.s);
+            dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
+          });
+          mesh.instanceMatrix.needsUpdate = true; mesh.computeBoundingSphere();
+          group.add(mesh); meshes.push(mesh);
+        }
+        instance(geometry, material, transforms);
+        if (cfg.leaves) instance(leafGeometry, leafMaterial, tips.map((p) => ({ p, q: new THREE.Quaternion(), s: vec(0.16, 0.16, 0.16) })));
+      }
+      function setValues(growth, branching) {
+        if (disposed) return;
+        if (!Number.isFinite(growth) || !Number.isFinite(branching)) return;
+        cfg.growth = clamp(growth, 0, 100);
+        cfg.branching = clamp(branching, 0, 100);
+        rebuild();
+      }
+      function setOptions(next) {
+        if (disposed) return;
+        Object.assign(cfg, next || {});
+        material.color.set(cfg.color); leafMaterial.color.set(cfg.leafColor);
+        rebuild();
+      }
+      function dispose() {
+        if (disposed) return;
+        disposed = true;
+        for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
+        geometry.dispose(); leafGeometry.dispose(); material.dispose(); leafMaterial.dispose();
+        group.removeFromParent();
+      }
+      rebuild();
+      return { group, setValues, setOptions, dispose, getValues: () => Object.assign({}, cfg) };
+    }
 
     (function _buildSphWorld() {
       const pivot = new THREE.Group();
@@ -2545,28 +2644,24 @@
       );
       grid.name = 'sph-grid';
       pivot.add(grid);
-      // ビル 30 棟 (Fibonacci sphere 分布、北極周辺を除外)
-      const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-      const boxMat = new THREE.MeshStandardMaterial({ color: 0x438dc5 });
-      const edgeGeo = new THREE.EdgesGeometry(boxGeo);
-      const edgeMat = new THREE.LineBasicMaterial({ color: 0x9ce8ff });
+      // TreeVoxel 30 本 (Fibonacci sphere 分布、北極周辺を除外)
+      //   Q1=a 共通 growth/branching、Q2=a 全置換、Q3=a 30 本、Q5=b 0.3x scale、Q7=a 葉あり
       const up = new THREE.Vector3(0, 1, 0);
       for (let i = 0; i < 30; i++) {
         const y = 1 - 2 * (i + 0.5) / 30;
         const a = i * 2.399963;
         const n = new THREE.Vector3(Math.sqrt(1 - y * y) * Math.cos(a), y, Math.sqrt(1 - y * y) * Math.sin(a));
         if (n.y > 0.98) continue;
-        const h = 1.2 + 2.8 * (0.5 + 0.5 * Math.sin(i * 13.7));
-        const b = new THREE.Mesh(boxGeo, boxMat);
-        b.add(new THREE.LineSegments(edgeGeo, edgeMat));
-        b.scale.set(1.1, h, 1.1);
-        b.quaternion.setFromUnitVectors(up, n);
-        b.name = 'sph-building-' + i;
-        b.visible = false;      // 効果18 ON 時のみ表示
-        scene.add(b);           // Fix 1: pivot ではなく scene 直下 (pivot.scale の二重適用防止)
-        _sphWorld.buildings.push({ mesh: b, n: n, h: h });
+        const tree = _createTree(THREE, { growth: _sphWorld.growth, branching: _sphWorld.branching });
+        const treeGroup = tree.group;
+        treeGroup.name = 'sph-tree-' + i;
+        treeGroup.visible = false;      // 球体モード ON 時のみ表示
+        treeGroup.scale.setScalar(_sphWorld.TREE_SCALE);
+        treeGroup.quaternion.setFromUnitVectors(up, n);
+        scene.add(treeGroup);
+        _sphWorld.buildings.push({ handle: tree, group: treeGroup, n: n });
       }
-      // 専用光源 (OFF 時は intensity=0 で寝かせる)
+      // 専用光源
       const hemi = new THREE.HemisphereLight(0xd9f5ff, 0x243344, 0);
       hemi.name = 'sph-hemi';
       scene.add(hemi);
@@ -2577,16 +2672,37 @@
       _sphWorld.pivot = pivot; _sphWorld.planet = planet; _sphWorld.grid = grid;
       _sphWorld.hemi = hemi; _sphWorld.sun = sun;
       _sphApplyRadius();
-      if (typeof log === 'function') log('[sph-world] built (30 buildings, R=' + _sphWorld.R + ')', 'ok');
+      if (typeof log === 'function') log('[sph-world] built (30 trees, R=' + _sphWorld.R + ', growth=' + _sphWorld.growth + ', branching=' + _sphWorld.branching + ')', 'ok');
     })();
 
     function _sphApplyRadius() {
       const R = _sphWorld.R;
       if (_sphWorld.pivot) _sphWorld.pivot.scale.setScalar(R);
-      for (const { mesh, n, h } of _sphWorld.buildings) {
-        mesh.position.copy(n).multiplyScalar(R + h / 2);
+      for (const { group, n } of _sphWorld.buildings) {
+        group.position.copy(n).multiplyScalar(R);
       }
     }
+
+    // 木の成長度 / 分岐度 を全 30 本に反映 (debounce 200ms)
+    let _sphTreeRebuildTimer = null;
+    function _sphRebuildTreesDebounced() {
+      if (_sphTreeRebuildTimer) clearTimeout(_sphTreeRebuildTimer);
+      _sphTreeRebuildTimer = setTimeout(() => {
+        _sphTreeRebuildTimer = null;
+        for (const { handle } of _sphWorld.buildings) {
+          try { handle.setValues(_sphWorld.growth, _sphWorld.branching); } catch (_) {}
+        }
+        if (typeof log === 'function') log('[sph-world] trees rebuilt (growth=' + _sphWorld.growth + ', branching=' + _sphWorld.branching + ')', 'ok');
+      }, 200);
+    }
+    window.__setSphGrowth = function(v) {
+      _sphWorld.growth = Math.max(0, Math.min(100, +v || 0));
+      _sphRebuildTreesDebounced();
+    };
+    window.__setSphBranching = function(v) {
+      _sphWorld.branching = Math.max(0, Math.min(100, +v || 0));
+      _sphRebuildTreesDebounced();
+    };
 
     // sphere world 系の object 名 prefix (非表示対象から除外)
     const _sphOwnNames = new Set(['sph-world-root', 'sph-planet', 'sph-grid', 'sph-hemi', 'sph-sun']);
@@ -2642,7 +2758,7 @@
         _sphWorld.hemi.intensity = 2;
         _sphWorld.sun.intensity = 2;
         _sphWorld.pivot.visible = true;
-        for (const { mesh } of _sphWorld.buildings) mesh.visible = true;
+        for (const { group } of _sphWorld.buildings) group.visible = true;
         // 球体モード初期視点: 北極 (0,1,0)、forward -Z、pitch 0
         _sphWorld.normal.set(0, 1, 0);
         _sphWorld.forward.set(0, 0, -1);
@@ -2675,7 +2791,7 @@
           if (c.__sphPriorRipple !== undefined && c.ripple) { c.ripple.mesh.visible = c.__sphPriorRipple; delete c.__sphPriorRipple; }
         }
         _sphWorld.pivot.visible = false;
-        for (const { mesh } of _sphWorld.buildings) mesh.visible = false;
+        for (const { group } of _sphWorld.buildings) group.visible = false;
         // 平面モード初期視点: 入室時の SPAWN_POS + INIT_YAW
         try {
           camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
@@ -9609,6 +9725,12 @@
         }
         if (typeof data.sphOverview === 'boolean' && typeof window.__setSphOverview === 'function') {
           window.__setSphOverview(data.sphOverview);
+        }
+        if (typeof data.sphGrowth === 'number' && typeof window.__setSphGrowth === 'function') {
+          window.__setSphGrowth(data.sphGrowth);
+        }
+        if (typeof data.sphBranching === 'number' && typeof window.__setSphBranching === 'function') {
+          window.__setSphBranching(data.sphBranching);
         }
       });
 

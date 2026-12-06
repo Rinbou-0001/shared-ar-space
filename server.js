@@ -167,8 +167,10 @@ const styleConfig = {
   floorOpacity: 1.0,
   fixedCubePaused: false,
   sphRadius: 10,          // 球体ワールド 半径 (8..80m)
-  sphFov: 90,             // 効果18 カメラ FOV (50..150°)
-  sphOverview: false      // 効果18 Overview モード (true=俯瞰 / false=主観)
+  sphFov: 90,             // 球体ワールド カメラ FOV (50..150°)
+  sphOverview: false,     // 球体ワールド Overview モード (true=俯瞰 / false=主観)
+  sphGrowth: 65,          // TreeVoxel 成長度 (0..100)
+  sphBranching: 55        // TreeVoxel 分岐度 (0..100)
 };
 
 io.on('connection', (socket) => {
@@ -701,6 +703,8 @@ io.on('connection', (socket) => {
     if (typeof data.sphRadius === 'number')  styleConfig.sphRadius  = Math.max(8, Math.min(80, data.sphRadius));
     if (typeof data.sphFov === 'number')     styleConfig.sphFov     = Math.max(50, Math.min(150, data.sphFov));
     if (typeof data.sphOverview === 'boolean') styleConfig.sphOverview = data.sphOverview;
+    if (typeof data.sphGrowth === 'number')    styleConfig.sphGrowth    = Math.max(0, Math.min(100, data.sphGrowth));
+    if (typeof data.sphBranching === 'number') styleConfig.sphBranching = Math.max(0, Math.min(100, data.sphBranching));
     io.emit('styleConfig', styleConfig);
   });
 
