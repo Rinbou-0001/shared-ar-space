@@ -9674,6 +9674,13 @@
         //        塗装状況や他オブジェクトは camera 視点から非表示。
         // 効果3: シャドウ ON/OFF — renderer.shadowMap + dirLight.castShadow + 全マテリアル再コンパイル
         // 効果4: 魚オブジェクトの表示・周回アニメ ON/OFF
+        // ===== 球体モード時: 平面効果のビジュアル適用をスキップ (状態 __effect[n] は保存済み) =====
+        //   案A: 平面効果ハンドラが scene オブジェクトの visibility を書き換えないよう抑止
+        //   平面モード復帰時には _setSceneMode('plane') が __sphPriorVisible から復元する
+        if (window.__sceneMode === 'sphere') {
+          log('[sceneMode=sphere] 効果' + n + ' の適用をスキップ (状態は保存)', 'warn');
+          return;
+        }
         if (n === 2) {
           // body class を切替 (CSS 側で canvas 非表示 + grid overlay 表示)
           // camera role 以外では見た目に差は出ないが、フラグは全端末で共通化しておく
