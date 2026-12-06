@@ -2300,6 +2300,11 @@
 
     window.__videoCubeSpawn = function(data, colorHex) {
       if (!data || typeof data.target !== 'string') return;
+      // 球体モード時は動画立方体を生成しない (平面世界用オブジェクト)
+      if (window.__sceneMode === 'sphere') {
+        if (typeof log === 'function') log('[video-cube] spawn skipped (sphere mode) vid=' + data.target.slice(0,8), 'warn');
+        return;
+      }
       // 効果17 ON 中はスポーンをスキップ (Q1=b)
       if (window.__effect && window.__effect[17]) {
         if (typeof log === 'function') log('[video-cube] spawn skipped (effect17 ON) vid=' + data.target.slice(0,8), 'warn');
