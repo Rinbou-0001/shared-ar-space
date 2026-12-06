@@ -945,7 +945,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 65, sphBranching: 55 };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 100, sphBranching: 55 };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);

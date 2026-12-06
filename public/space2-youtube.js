@@ -369,6 +369,42 @@
         return;
       }
     }, true);
+    // 動画 play/pause 状態検出 — [data-play] / [data-reel-tap] クリック後の .sim-player[data-playing] を読取
+    //   bubble phase で iframe 内 app.js のハンドラが先に状態更新してから emit
+    //   videoId は iframe の hash (#watch/X / #shorts/X) から抽出
+    //   球体モード側 tree の pulse アニメに連動 (Q6=b)
+    function _extractVidFromHash() {
+      try {
+        const h = (doc.defaultView && doc.defaultView.location && doc.defaultView.location.hash) || '';
+        const m = h.match(/#(?:watch|shorts)\/([^?&]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      } catch (_) { return ''; }
+    }
+    function _emitVideoPlayState(playerEl) {
+      try {
+        const vid = _extractVidFromHash();
+        if (!vid || !playerEl) return;
+        const playing = playerEl.dataset.playing === 'yes';
+        emitSiteAction({ action: 'video-play-state', target: vid, playing: playing });
+        log('[video-play-state] vid=' + vid.slice(0, 12) + ' playing=' + playing);
+      } catch (_) {}
+    }
+    doc.addEventListener('click', (e) => {
+      try {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-play]') : null;
+        if (btn) {
+          setTimeout(() => _emitVideoPlayState(btn.closest('.sim-player')), 0);
+          return;
+        }
+        const tap = e.target && e.target.closest ? e.target.closest('[data-reel-tap]') : null;
+        if (tap) {
+          setTimeout(() => {
+            const stage = tap.closest && tap.closest('.reel-stage');
+            _emitVideoPlayState(stage && stage.querySelector('.sim-player'));
+          }, 0);
+        }
+      } catch (_) {}
+    }, false);
     // コメント投稿 submit 捕捉 — v7 対応: [data-yt-comment] form を監視 (返信は除外)
     //   youtube-ui-study v7 のコメントは [data-yt-comment] + data-parent (返信時は親コメント id)
     //   通常コメントのみ INFO360 へ送信 (返信は Q2=b 指示で無視)

@@ -2521,7 +2521,7 @@
     const _sphWorld = {
       active: false, mode: 0, blend: 0,     // mode: 0=first-person, 1=overview
       R: 10, fov: 90,
-      growth: 65, branching: 55,            // TreeVoxel パラメータ (STYLE 連動)
+      growth: 100, branching: 55,           // TreeVoxel パラメータ (STYLE 連動、100%基準で 0〜200)
       TREE_SCALE: 0.3,                      // Q5=b: 木全体を 30% スケール
       normal: new THREE.Vector3(0, 1, 0),
       forward: new THREE.Vector3(0, 0, -1),
@@ -2535,9 +2535,88 @@
     };
     const _sphKeys = new Set();
 
+    // ===== PulseWave (inline 移植、Claude参照/TreeVoxelPulse/PulseWave.js) =====
+    //   TreeVoxel branch material に onBeforeCompile で shader 注入
+    //   abs(normal.y)<0.5 の面 (= 幹/枝の垂直面) にパルス光を流す
+    const PULSE_DEFAULTS = { speed: 2.6, width: 60, density: 11, frequency: 2, size: 80, gradient: 40, color: 0xa8d8ff };
+    function _attachPulseWave(material, opts) {
+      const cfg = Object.assign({}, PULSE_DEFAULTS, opts || {});
+      const u = {
+        pwTime: { value: 0 }, pwHeight: { value: 1 },
+        pwWidth: { value: 0.132 }, pwDensity: { value: 11 }, pwFrequency: { value: 2 },
+        pwSize: { value: 0.8 }, pwGradient: { value: 0.4 },
+        pwColor: { value: new THREE.Color(0xa8d8ff) }, pwEnabled: { value: 0 },
+      };
+      let playing = false, disposed = false;
+      const oldCompile = material.onBeforeCompile;
+      const oldKey = material.customProgramCacheKey;
+      function setOptions(next) {
+        if (disposed) return;
+        const n = next || {};
+        const ranges = { speed: [0,10], width:[1,100], density:[1,120], frequency:[1,20], size:[1,100], gradient:[0,100] };
+        for (const k in ranges) if (k in n && Number.isFinite(n[k])) cfg[k] = Math.max(ranges[k][0], Math.min(ranges[k][1], n[k]));
+        if ('color' in n) cfg.color = n.color;
+        u.pwWidth.value = cfg.width / 100 * 0.22;
+        u.pwDensity.value = cfg.density;
+        u.pwFrequency.value = cfg.frequency;
+        u.pwSize.value = cfg.size / 100;
+        u.pwGradient.value = cfg.gradient / 100;
+        u.pwColor.value.set(cfg.color);
+      }
+      setOptions(opts);
+      material.onBeforeCompile = function(shader, renderer) {
+        if (oldCompile) oldCompile.call(this, shader, renderer);
+        Object.assign(shader.uniforms, u);
+        shader.vertexShader = 'varying vec3 pwPosition; varying vec3 pwNormal; varying vec2 pwUV; varying vec2 pwDimensions;\n' + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>',
+          '#include <begin_vertex>\n' +
+          '  vec4 pwP=vec4(position,1.0);\n' +
+          '  pwDimensions=vec2(1.0);\n' +
+          '  #ifdef USE_INSTANCING\n' +
+          '    pwP=instanceMatrix*pwP;\n' +
+          '    pwDimensions=vec2(length(instanceMatrix[0].xyz),length(instanceMatrix[1].xyz));\n' +
+          '  #endif\n' +
+          '  pwPosition=pwP.xyz; pwNormal=normal; pwUV=uv;\n'
+        );
+        shader.fragmentShader =
+          'varying vec3 pwPosition; varying vec3 pwNormal; varying vec2 pwUV; varying vec2 pwDimensions;\n' +
+          'uniform float pwTime,pwHeight,pwWidth,pwDensity,pwFrequency,pwSize,pwGradient,pwEnabled;\n' +
+          'uniform vec3 pwColor;\n' +
+          shader.fragmentShader;
+        shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
+          '#include <color_fragment>\n' +
+          '  if(pwEnabled>0.5 && abs(pwNormal.y)<0.5){\n' +
+          '    vec2 grid=max(vec2(1.0),floor(pwDensity*pwDimensions/pwHeight*2.5+0.5));\n' +
+          '    if(pwDimensions.x>pwHeight*0.035) grid=max(grid,vec2(3.0,2.0));\n' +
+          '    vec2 cell=fract(pwUV*grid)-0.5;\n' +
+          '    float y=(pwPosition.y-cell.y*pwDimensions.y/grid.y)/pwHeight;\n' +
+          '    float d=abs(fract(y*pwFrequency-pwTime*0.3375)-0.5);\n' +
+          '    float g=clamp(1.0-d/pwWidth,0.0,1.0);\n' +
+          '    vec2 aa=max(fwidth(pwUV*grid),vec2(0.0001));\n' +
+          '    vec2 mask=1.0-smoothstep(vec2(pwSize*0.5)-aa*0.5,vec2(pwSize*0.5)+aa*0.5,abs(cell));\n' +
+          '    float m=step(d,pwWidth)*mask.x*mask.y;\n' +
+          '    diffuseColor.rgb=mix(diffuseColor.rgb,pwColor*(1.0-(1.0-g)*pwGradient),m);\n' +
+          '  }\n'
+        );
+      };
+      material.customProgramCacheKey = function() { return (oldKey ? oldKey.call(this) : '') + '|tree-pulse-v1'; };
+      material.needsUpdate = true;
+      return {
+        setOptions,
+        getOptions: () => Object.assign({}, cfg),
+        setHeight(h) { u.pwHeight.value = Math.max(0.001, h); },
+        update(dt) { if (!disposed && playing && Number.isFinite(dt) && dt >= 0) u.pwTime.value += dt * cfg.speed; },
+        play() { if (!disposed) { playing = true; u.pwEnabled.value = 1; } },
+        pause() { playing = false; },
+        stop() { playing = false; u.pwTime.value = 0; u.pwEnabled.value = 0; },
+        dispose() { if (disposed) return; disposed = true; playing = false; },
+      };
+    }
+
     // ===== TreeVoxel (inline 移植、Claude参照/TreeVoxel.js) =====
     //   export を外し、createTree をローカル関数として埋込
     //   Procedural voxel tree: InstancedMesh で枝 + 葉を描画 (1 本 = 2 drawcall)
+    //   options.wave 指定時は PulseWave を branch material に attach
     function _createTree(THREE, options) {
       options = options || {};
       const group = new THREE.Group();
@@ -2553,11 +2632,14 @@
       const clamp = (v, mn, mx) => Math.max(mn, Math.min(mx, v));
       const rand = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
       let meshes = [], disposed = false;
+      // options.wave が指定されていれば PulseWave を branch material に attach
+      const pulse = options.wave ? _attachPulseWave(material, options.wave) : null;
       function rebuild() {
         if (disposed) return;
         for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
         const A = clamp(cfg.growth, 0, 200) / 100, B = clamp(cfg.branching, 0, 200) / 100;
         const h = 0.45 + 5.8 * A, r = 0.045 + 0.48 * A, angle = clamp(cfg.angle, 0, 89) * Math.PI / 180;
+        if (pulse) pulse.setHeight(h);
         const segments = [], tips = [];
         const vec = (x, y, z) => new THREE.Vector3(x, y, z);
         function branch(a, d, len, rad, depth, seed) {
@@ -2636,7 +2718,16 @@
         group.removeFromParent();
       }
       rebuild();
-      return { group, setValues, setOptions, dispose, getValues: () => Object.assign({}, cfg) };
+      return {
+        group, setValues, setOptions, dispose,
+        getValues: () => Object.assign({}, cfg),
+        wave: pulse,
+        update: pulse ? pulse.update : (() => {}),
+        play: pulse ? pulse.play : (() => {}),
+        pause: pulse ? pulse.pause : (() => {}),
+        stop: pulse ? pulse.stop : (() => {}),
+        setPulseOptions: pulse ? pulse.setOptions : (() => {}),
+      };
     }
 
     (function _buildSphWorld() {
@@ -2708,7 +2799,7 @@
       }, 200);
     }
     window.__setSphGrowth = function(v) {
-      _sphWorld.growth = Math.max(0, Math.min(100, +v || 0));
+      _sphWorld.growth = Math.max(0, Math.min(200, +v || 0));
       _sphRebuildTreesDebounced();
     };
     window.__setSphBranching = function(v) {
@@ -2729,7 +2820,8 @@
 
     (function _buildSphVideoTreePool() {
       for (let i = 0; i < SPH_VT_POOL_SIZE; i++) {
-        const tree = _createTree(THREE, { growth: 150, branching: 15 });
+        // 動的 tree は wave を attach して pulse アニメ対応
+        const tree = _createTree(THREE, { growth: 150, branching: 15, wave: {} });
         const g = tree.group;
         g.name = 'sph-video-tree-' + i;
         g.visible = false;
@@ -2789,7 +2881,66 @@
       slot.fadeStartT = slot.birthT;
       slot.curScale = 0;
       slot.treeId = treeId;
-      if (typeof log === 'function') log('[sph-vt] spawn id=' + (treeId||'(none)') + ' @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
+      slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
+      // pulse 色を videoId ハッシュから決定 (Q3=b: radial wave と同色)
+      if (slot.handle.setPulseOptions && slot.videoId && typeof window.__radialColorFromVideoId === 'function') {
+        try {
+          const c = window.__radialColorFromVideoId(slot.videoId);
+          slot.handle.setPulseOptions({ color: c });
+        } catch (_) {}
+      }
+      if (typeof log === 'function') log('[sph-vt] spawn id=' + (treeId||'(none)') + ' vid=' + (slot.videoId||'(none)') + ' @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
+    };
+
+    // videoId で特定して tree.pulse を play/pause
+    //   完全一致 (spawn 時 videoId 紐付け済) を優先、無ければ最新 active tree を使用し videoId を紐付ける
+    window.__sphVideoTreePlayById = function(videoId) {
+      if (!videoId) return;
+      let target = _sphVideoTrees.find(t => t.videoId === videoId && t.state !== 'free');
+      if (!target) {
+        const actives = _sphVideoTrees.filter(t => t.state !== 'free');
+        if (actives.length === 0) return;
+        actives.sort((a, b) => b.birthT - a.birthT);
+        target = actives[0];
+        target.videoId = videoId;   // 遅延紐付け
+      }
+      // pulse 色を videoId ハッシュ色に更新 (Q3=b)
+      if (target.handle && target.handle.setPulseOptions && typeof window.__radialColorFromVideoId === 'function') {
+        try {
+          const c = window.__radialColorFromVideoId(videoId);
+          target.handle.setPulseOptions({ color: c });
+        } catch (_) {}
+      }
+      if (target.handle && target.handle.play) {
+        target.handle.play();
+        if (typeof log === 'function') log('[sph-vt] pulse play vid=' + videoId + ' treeId=' + (target.treeId||'(none)'), 'ok');
+      }
+    };
+    window.__sphVideoTreePauseById = function(videoId) {
+      if (!videoId) return;
+      const target = _sphVideoTrees.find(t => t.videoId === videoId && t.handle && t.handle.pause);
+      if (target) {
+        target.handle.pause();
+        if (typeof log === 'function') log('[sph-vt] pulse pause vid=' + videoId, 'ok');
+      }
+    };
+
+    // Pulse の時刻進行 (全動的 tree に dt を渡す)
+    window.__sphVideoTreePulseTick = function(dt) {
+      if (window.__sceneMode !== 'sphere') return;
+      for (const t of _sphVideoTrees) {
+        if (t.state === 'free') continue;
+        if (t.handle && t.handle.update) t.handle.update(dt);
+      }
+    };
+
+    // STYLE から全動的 tree の Pulse パラメータを更新
+    window.__sphVideoTreePulseSetAll = function(opts) {
+      for (const t of _sphVideoTrees) {
+        if (t.handle && t.handle.setPulseOptions) {
+          try { t.handle.setPulseOptions(opts); } catch (_) {}
+        }
+      }
     };
 
     // treeId で特定して fade-out (サーバーからの /youtube 切断通知時)
@@ -9798,6 +9949,14 @@
           } else if (act === 'tree-fade-out') {
             // /youtube 側の通信切断 → サーバーから該当 treeId の fade-out 指令
             if (typeof window.__sphVideoTreeFadeOutById === 'function') window.__sphVideoTreeFadeOutById(data.treeId);
+          } else if (act === 'video-play-state') {
+            // 動画 play/pause 状態 → 該当 videoId の tree.pulse を play/pause
+            const vid = (typeof data.target === 'string') ? data.target : '';
+            if (data.playing === true && typeof window.__sphVideoTreePlayById === 'function') {
+              window.__sphVideoTreePlayById(vid);
+            } else if (data.playing === false && typeof window.__sphVideoTreePauseById === 'function') {
+              window.__sphVideoTreePauseById(vid);
+            }
           } else if (act === 'channel-subscribe') {
             // チャンネル登録 (新規 ON) → 原点から orange radial wave
             if (typeof window.__fireRadialPulse === 'function') {
@@ -10246,6 +10405,7 @@
     if (typeof window.__videoCubeRippleUpdate === 'function') updaters.push(window.__videoCubeRippleUpdate);
     if (typeof window.__sphWorldTick === 'function') updaters.push(window.__sphWorldTick);
     if (typeof window.__sphVideoTreeTick === 'function') updaters.push(window.__sphVideoTreeTick);
+    if (typeof window.__sphVideoTreePulseTick === 'function') updaters.push(window.__sphVideoTreePulseTick);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
     if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
     // 物理シミュレーション: 全ロールで cube1..4 に重力/spring/衝突を適用

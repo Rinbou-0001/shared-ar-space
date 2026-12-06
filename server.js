@@ -238,7 +238,7 @@ const styleConfig = {
   sphRadius: 10,          // 球体ワールド 半径 (8..80m)
   sphFov: 90,             // 球体ワールド カメラ FOV (50..150°)
   sphOverview: false,     // 球体ワールド Overview モード (true=俯瞰 / false=主観)
-  sphGrowth: 65,          // TreeVoxel 成長度 (0..100)
+  sphGrowth: 100,         // TreeVoxel 成長度 (0..200、100%基準)
   sphBranching: 55        // TreeVoxel 分岐度 (0..100)
 };
 
@@ -720,7 +720,11 @@ io.on('connection', (socket) => {
     // 効果15 情報空間360 ライブ投稿 (post 内容は data.payload に JSON)
     'info360-post',
     // 球体モード 動的 TreeVoxel: /youtube 入室時トリガー + サーバーが座標計算 + 切断で fade-out
-    'youtube-enter', 'tree-spawn-sphere', 'tree-fade-out'
+    'youtube-enter', 'tree-spawn-sphere', 'tree-fade-out',
+    // 動画 play/pause 状態 → 該当 tree の pulse animation 制御
+    'video-play-state',
+    // Pulse パラメータ変更 (STYLE 連動)
+    'tree-pulse-opts'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -749,6 +753,7 @@ io.on('connection', (socket) => {
     if (typeof data.growth === 'number' && isFinite(data.growth))    relayed.growth    = Math.max(0, Math.min(200, data.growth));
     if (typeof data.branching === 'number' && isFinite(data.branching)) relayed.branching = Math.max(0, Math.min(200, data.branching));
     if (typeof data.treeId === 'string' && data.treeId.length <= 64) relayed.treeId = data.treeId;
+    if (typeof data.playing === 'boolean') relayed.playing = data.playing;
     // info360-post 用 payload (ライブ投稿の JSON オブジェクト、長さ制限付き)
     if (data.payload && typeof data.payload === 'object') {
       try {
@@ -834,7 +839,7 @@ io.on('connection', (socket) => {
     if (typeof data.sphRadius === 'number')  styleConfig.sphRadius  = Math.max(8, Math.min(80, data.sphRadius));
     if (typeof data.sphFov === 'number')     styleConfig.sphFov     = Math.max(50, Math.min(150, data.sphFov));
     if (typeof data.sphOverview === 'boolean') styleConfig.sphOverview = data.sphOverview;
-    if (typeof data.sphGrowth === 'number')    styleConfig.sphGrowth    = Math.max(0, Math.min(100, data.sphGrowth));
+    if (typeof data.sphGrowth === 'number')    styleConfig.sphGrowth    = Math.max(0, Math.min(200, data.sphGrowth));
     if (typeof data.sphBranching === 'number') styleConfig.sphBranching = Math.max(0, Math.min(100, data.sphBranching));
     io.emit('styleConfig', styleConfig);
   });
