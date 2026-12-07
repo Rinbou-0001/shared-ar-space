@@ -13665,16 +13665,26 @@
               }
             }
             if (_pickedFace) {
-              // display center = camera.position (= snap 位置 = _oaSavePos)
-              //   face 幾何中心固定だと /snap drag が render 視点に反映されないため、
-              //   平面モードと同じく「アバター位置 = display」モデルに統一。
-              _oaDispCenter.copy(_oaSavePos);
-              // display orientation: 平面モード observer と同じく _oaSaveQuat × _oaFlipQ を採用。
-              //   setFromUnitVectors((0,0,1), face.normal) は法線軸回りの回転が任意となり、
-              //   display の X 軸 (右) が逆向きになるケースで左右反転 view を発生させるため、
-              //   self-snap 直後の camera.quaternion (forward = face.normal、up = world +Y) に
-              //   Y 軸 180° 反転 (_oaFlipQ) を掛けて正しい右軸を得る。
-              _oaDispQuat.copy(_oaSaveQuat).multiply(_oaFlipQ);
+              // 案 M2:
+              //   display center: self-snap が camera を face 平面にロック済なら _oaSavePos (/snap drag 反映)、
+              //                   snap タグ OFF (master プレビュー等) では face 幾何中心にフォールバック
+              //   display quaternion: face.normal + world +Y から明示 basis 構築 (camera.quaternion 非依存)
+              const _hasSelfSnap = (myId != null && typeof avatars !== 'undefined' && avatars.get(myId) &&
+                                    avatars.get(myId).customTags &&
+                                    avatars.get(myId).customTags.indexOf('snap') >= 0);
+              if (_hasSelfSnap) {
+                _oaDispCenter.copy(_oaSavePos);
+              } else {
+                _oaDispCenter.copy(_pickedFace.center);
+              }
+              // face.normal + world +Y (face が水平なら world +Z) から orthonormal basis を構築
+              const _upRef = (Math.abs(_pickedFace.normal.y) > 0.9)
+                ? new THREE.Vector3(0, 0, -1)
+                : new THREE.Vector3(0, 1, 0);
+              const _rightTmp = new THREE.Vector3().crossVectors(_upRef, _pickedFace.normal).normalize();
+              const _upTmp    = new THREE.Vector3().crossVectors(_pickedFace.normal, _rightTmp).normalize();
+              const _basisMat = new THREE.Matrix4().makeBasis(_rightTmp, _upTmp, _pickedFace.normal.clone());
+              _oaDispQuat.setFromRotationMatrix(_basisMat);
               _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
               _plateW = WALLBOX_SIZE;
               _plateH = WALLBOX_SIZE;
