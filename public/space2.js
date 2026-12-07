@@ -10431,6 +10431,27 @@
         if (data.id === myId) {
           if (typeof window.__syncObsPlateButtons === 'function') window.__syncObsPlateButtons();
           if (typeof window.syncObsOaBtn === 'function') window.syncObsOaBtn();
+          // 案 α: /snap パネルから avatarTag snap=ON を受信した際、
+          //   offaxis も連動 ON (平面モードの click 時連動と同等) + self-snap cache リセット
+          if (data.tag === 'snap' && data.on === true) {
+            if (!myDisplay.offaxis) {
+              myDisplay.offaxis = true;
+              try { socket.emit('displayConfig', { offaxis: true }); } catch (_) {}
+              if (typeof window.syncObsOaBtn === 'function') window.syncObsOaBtn();
+              log('[avatarTag recv] snap ON → offaxis 自動 ON (連動)', 'ok');
+            }
+            // _snapSelfCache をクリア → 次フレームの self-snap で新規 face 選択
+            try { _snapSelfCache = null; } catch (_) {}
+          }
+          if (data.tag === 'snap' && data.on === false) {
+            // snap OFF → offaxis も OFF (平面モード連動と同等)
+            if (myDisplay.offaxis) {
+              myDisplay.offaxis = false;
+              try { socket.emit('displayConfig', { offaxis: false }); } catch (_) {}
+              if (typeof window.syncObsOaBtn === 'function') window.syncObsOaBtn();
+              log('[avatarTag recv] snap OFF → offaxis 自動 OFF (連動)', 'ok');
+            }
+          }
         }
         log('avatarTag: ' + data.id.substring(0,6) + ' ' + data.tag + ' = ' + (data.on ? 'ON' : 'OFF'), 'ok');
       });
@@ -11131,6 +11152,9 @@
         camera.position.copy(p);
         const lookAt = p.clone().addScaledVector(face.normal, 10);
         camera.lookAt(lookAt);
+        // 案 α: forceSnapPos で指定された face を self-snap のキャッシュに固定
+        //   (次フレームの self-snap が別 face に飛ばさないよう優先採用)
+        try { _snapSelfCache = face; } catch (_) {}
         _snapSelfCache = face;
         if (typeof _obsResync === 'function') _obsResync();
       });

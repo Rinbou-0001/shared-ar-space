@@ -678,8 +678,24 @@
   }
 
   // 強制位置 emit — ドラッグ終了 (mouseup) または ジャンプタブ選択時のみ発火
+  //   案 α: snap タグが OFF の対象クライアントには自動で snap + offaxis を ON にする
+  //   (sphere モードで _sphWorldTick を停止させ、/snap 操作を反映可能にする)
   function emitForce(clientId, face, u, v) {
     if (!socket || !socket.connected) return;
+    const c = clients.get(clientId);
+    const hadSnap = !!(c && Array.isArray(c.customTags) && c.customTags.indexOf('snap') >= 0);
+    if (!hadSnap) {
+      // snap タグを強制 ON (サーバー経由で対象クライアントに通知)
+      socket.emit('avatarTag', { targetId: clientId, tag: 'snap', on: true });
+      // ローカル側も即時反映 (次 render で face 上にカードを出すため)
+      if (c) {
+        if (!Array.isArray(c.customTags)) c.customTags = [];
+        if (c.customTags.indexOf('snap') < 0) c.customTags.push('snap');
+        c.snapFace = face;
+      }
+      // offaxis への自動連動は対象クライアント側で avatarTag 受信時に実行される
+      log('[snap-panel] auto-ON snap for target ' + clientId.slice(0, 6));
+    }
     socket.emit('forceSnapPos', { targetId: clientId, face, u, v });
   }
 
