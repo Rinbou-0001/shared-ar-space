@@ -13662,9 +13662,11 @@
               }
             }
             if (_pickedFace) {
-              _oaDispCenter.copy(_pickedFace.center);
-              // display quaternion: face の外向き法線を +Z にする向き (_oaFlipQ の中で反転扱い)
-              //   既存 observer 路線に合わせ setFromUnitVectors(+Z, face.normal)
+              // display center = camera.position (= snap 位置 = _oaSavePos)
+              //   face 幾何中心固定だと /snap drag が render 視点に反映されないため、
+              //   平面モードと同じく「アバター位置 = display」モデルに統一。
+              _oaDispCenter.copy(_oaSavePos);
+              // display orientation: face の外向き法線を +Z にする向き
               _oaDispQuat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _pickedFace.normal);
               _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
               _plateW = WALLBOX_SIZE;
