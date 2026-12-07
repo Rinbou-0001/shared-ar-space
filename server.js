@@ -416,6 +416,14 @@ io.on('connection', (socket) => {
     if (typeof pose.c === 'string' && pose.c.length > 0 && pose.c.length < 16) u.color = pose.c;
     u.hasPose = true;
 
+    // 案 C: この接続が最初に hasPose=true になった瞬間に random tree が 0 本なら即 kick
+    //   (起動直後の即時 spawn 時に候補ゼロで skip された場合の救済)
+    if (wasFirst && randomTrees.size === 0 &&
+        (u.role === 'master' || u.role === 'observer' || u.role === 'camera')) {
+      console.log('[random-tree-kick] triggered by first-pose socket=' + socket.id + ' role=' + u.role);
+      spawnRandomTreesTick();
+    }
+
     // 入室時に 1 度だけ entryTag を割り当てる (#1, #2, ...)
     //   旧: observer ロールのみ対象 → 修正: 全ロール (camera/observer/master) に付与し、
     //       送信者自身にも 'selfEntryTag' で通知 (broadcast だけでは本人に届かないため)
@@ -1214,6 +1222,18 @@ function getLanIPs() {
 //   space2 クライアントが 1 人でも接続中 (pose 送信済) ならランダム 1 人の視線前方に spawn
 function spawnRandomTreesTick() {
   console.log('[random-tree-tick] running');
+  // 解釈 X: 既存 random tree を全て fade-out してから新規 2 本を spawn (置き換えセマンティクス)
+  if (randomTrees.size > 0) {
+    const now = Date.now();
+    for (const [treeId] of randomTrees) {
+      io.emit('siteAction', {
+        clientId: 'server', site: 'server', action: 'tree-fade-out',
+        t: now, treeId,
+      });
+      console.log('[rnd-tree] replace fade-out id=' + treeId);
+    }
+    randomTrees.clear();
+  }
   const candidates = [];
   for (const [, u] of users) {
     if (!u || !u.hasPose) continue;
@@ -1265,8 +1285,9 @@ function checkRandomTreeExpiry() {
   }
 }
 spawnRandomTreesTick();                                             // 起動直後に 1 回即実行 (60 秒待ち回避)
-setInterval(spawnRandomTreesTick, RANDOM_TREE_SPAWN_INTERVAL_MS);   // 1 分毎に spawn
-setInterval(checkRandomTreeExpiry, 10000);                          // 10 秒毎に expired 回収
+setInterval(spawnRandomTreesTick, RANDOM_TREE_SPAWN_INTERVAL_MS);   // 1 分毎に置き換え spawn
+// 解釈 X: TTL ベースの expired 回収は不要 (置き換えセマンティクスにより次回 tick で一括除去)
+// setInterval(checkRandomTreeExpiry, 10000);
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => {
