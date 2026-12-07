@@ -1264,6 +1264,7 @@ function checkRandomTreeExpiry() {
     }
   }
 }
+spawnRandomTreesTick();                                             // 起動直後に 1 回即実行 (60 秒待ち回避)
 setInterval(spawnRandomTreesTick, RANDOM_TREE_SPAWN_INTERVAL_MS);   // 1 分毎に spawn
 setInterval(checkRandomTreeExpiry, 10000);                          // 10 秒毎に expired 回収
 
