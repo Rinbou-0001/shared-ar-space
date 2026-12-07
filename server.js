@@ -201,7 +201,7 @@ const randomTreeSlots = [];
 //   x,y,z: クライアント位置 (球面上の立ち位置 → normalize で normal)
 //   qx,qy,qz,qw: クライアント quaternion (forward 算出に使用)
 //     forward = (0,0,-1).applyQuaternion(q) → 接線成分だけ取り出し、その方向に回転
-function rotateSpawnNormal(x, y, z, qx, qy, qz, qw) {
+function rotateSpawnNormal(x, y, z, qx, qy, qz, qw, opts) {
   const nL = Math.sqrt(x*x + y*y + z*z) || 1;
   const n = [x/nL, y/nL, z/nL];
   // forward = (0,0,-1).applyQuaternion(q)
@@ -233,9 +233,15 @@ function rotateSpawnNormal(x, y, z, qx, qy, qz, qw) {
   ];
   const aL = Math.sqrt(ax[0]*ax[0]+ax[1]*ax[1]+ax[2]*ax[2]) || 1;
   const a = [ax[0]/aL, ax[1]/aL, ax[2]/aL];
-  // θ ∈ [20°, 40°], Δ ∈ ±20° (視界内に収まる範囲)
-  const theta = (20 + Math.random()*20) * Math.PI / 180;       // 20〜40°
-  const delta = ((Math.random()-0.5)*40) * Math.PI / 180;      // ±20°
+  // θ / Δ はオプションで上書き可 (ランダム TreeVoxel 用に広めの範囲を指定)
+  //   default: θ ∈ [20°, 40°], Δ ∈ ±20° (/youtube 入室 tree)
+  //   custom : opts.thetaMin / thetaMax / deltaHalf (degrees)
+  const o = opts || {};
+  const thetaMin = (typeof o.thetaMin === 'number') ? o.thetaMin : 20;
+  const thetaMax = (typeof o.thetaMax === 'number') ? o.thetaMax : 40;
+  const deltaHalf = (typeof o.deltaHalf === 'number') ? o.deltaHalf : 20;
+  const theta = (thetaMin + Math.random() * (thetaMax - thetaMin)) * Math.PI / 180;
+  const delta = ((Math.random() - 0.5) * (deltaHalf * 2)) * Math.PI / 180;
   // Step1: n を axis 周りに theta 回転 (axis ⊥ n なので dot=0 の簡略式)
   let ct = Math.cos(theta), st = Math.sin(theta);
   const cx = a[1]*n[2] - a[2]*n[1];
@@ -1256,7 +1262,8 @@ function _spawnOneRandomTreeForSlot(slot) {
   const u = candidates[Math.floor(Math.random() * candidates.length)];
   const rot = rotateSpawnNormal(
     u.x, u.y, u.z,
-    u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1
+    u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1,
+    { thetaMin: 30, thetaMax: 50, deltaHalf: 45 }   // ランダム TreeVoxel 専用: θ=30〜50° / Δ=±45°
   );
   randomTreeCounter++;
   const treeId = 'rnd-' + randomTreeCounter + '-' + Date.now().toString(36);
