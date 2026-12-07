@@ -179,7 +179,9 @@ const randomTrees = new Map();
 let randomTreeCounter = 0;
 const RANDOM_TREE_LIFE_MIN_MS = 60000;    // 60 秒
 const RANDOM_TREE_LIFE_MAX_MS = 90000;    // 90 秒
-const RANDOM_TREE_TICK_MS = 10000;        // 保守 tick 10 秒粒度 (案 B)
+const RANDOM_TREE_TICK_MS = 1000;         // 保守 tick 1 秒粒度 (案 イ: slot 同期回避)
+const RANDOM_TREE_DEATH_GAP_MIN_MS = 2000;  // 案 ア: 死後ギャップ 2〜8 秒ランダム
+const RANDOM_TREE_DEATH_GAP_MAX_MS = 8000;
 const RANDOM_TREE_SLOT_COUNT = 2;
 const RANDOM_TREE_STAGGER_MIN_MS = 20000; // 2 本目の初期 stagger 20〜40 秒
 const RANDOM_TREE_STAGGER_MAX_MS = 40000;
@@ -1290,7 +1292,7 @@ function _spawnOneRandomTreeForSlot(slot) {
 }
 
 function randomTreeMaintenanceTick() {
-  console.log('[random-tree-tick] running');
+  // 1 秒粒度になったためログは実イベント発生時のみ出す (tick running は廃止)
   const now = Date.now();
   // Step 1: 期限切れ slot を fade-out (slot は空にする、nextSpawnAt は now のまま → 次 Step で即再生成候補)
   //         死亡と再生成の間に最低 1 tick (10 秒) 自然な間隔が生まれる揺らぎを保つため、ここでは spawn しない
@@ -1305,7 +1307,9 @@ function randomTreeMaintenanceTick() {
       console.log('[rnd-tree] fade-out id=' + slot.treeId + ' slot=' + randomTreeSlots.indexOf(slot));
       randomTrees.delete(slot.treeId);
       slot.treeId = null;
-      slot.nextSpawnAt = now + RANDOM_TREE_TICK_MS;   // 最低 1 tick 分の "ゼロ瞬間" を保証
+      // 案 ア: 死後ギャップを slot 毎にランダム化して tick 同期を破る
+      slot.nextSpawnAt = now + RANDOM_TREE_DEATH_GAP_MIN_MS +
+                        Math.random() * (RANDOM_TREE_DEATH_GAP_MAX_MS - RANDOM_TREE_DEATH_GAP_MIN_MS);
     }
   }
   // Step 2: 空 slot で nextSpawnAt 到達済なら spawn (startup stagger 含む)
