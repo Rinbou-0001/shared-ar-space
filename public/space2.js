@@ -114,6 +114,20 @@
     camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
     camera.quaternion.setFromEuler(new THREE.Euler(INIT_PITCH, INIT_YAW, INIT_ROLL, 'YXZ'));
 
+    // マスター専用 ワイヤーボックス (スポーン位置中心、2x2x2m、面なし、マゼンタ border)
+    //   他ロールには非表示、マスターから見える参照指標として配置
+    {
+      const _mwbGeo = new THREE.BoxGeometry(2, 2, 2);
+      const _mwbEdges = new THREE.EdgesGeometry(_mwbGeo);
+      const _mwbMat = new THREE.LineBasicMaterial({ color: 0xff00ff });
+      const _mwbMesh = new THREE.LineSegments(_mwbEdges, _mwbMat);
+      _mwbMesh.name = 'master-wirebox';
+      _mwbMesh.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
+      _mwbMesh.visible = (ROLE === 'master');
+      _mwbGeo.dispose();   // BoxGeometry は EdgesGeometry 作成後は不要
+      scene.add(_mwbMesh);
+    }
+
     // alpha:true にすると scene.background=null 時に canvas が透過し、下敷きの
     //   #bg-video (getUserMedia の背面カメラ映像) が透けて見える (camera role の AR モード)。
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
