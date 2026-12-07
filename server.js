@@ -935,6 +935,9 @@ io.on('connection', (socket) => {
     // 球面侵食塗り: /youtube socket から video-play-state を受けたら paint state を更新 + broadcast
     if (data.action === 'video-play-state') {
       const entry = activeTrees.get(socket.id);
+      if (!entry) {
+        console.log('[video-play-state] skip: no activeTree for socket=' + socket.id.slice(0,6) + ' target=' + (data.target||'(empty)'));
+      }
       if (entry) {
         const nowMs = Date.now();
         const nextPlaying = (data.playing === true);
@@ -949,6 +952,7 @@ io.on('connection', (socket) => {
         // 送信時点での「有効累積再生時間」(= play 中なら現在セッション分も加算した total)
         const effectiveAccum = entry.accumPlayMs +
           ((entry.playing && entry.playStartAt !== null) ? Math.max(0, nowMs - entry.playStartAt) : 0);
+        console.log('[tree-paint-broadcast] treeId=' + entry.treeId + ' vid=' + (vid||'(empty)') + ' playing=' + nextPlaying + ' acc=' + Math.round(effectiveAccum) + 'ms owner=' + socket.id.slice(0,6));
         io.emit('siteAction', {
           clientId: 'server', site: 'server', action: 'tree-paint-state',
           t: nowMs, treeId: entry.treeId, target: vid || '',

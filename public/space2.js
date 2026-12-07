@@ -2999,6 +2999,7 @@
       window.__sphPaintAdd = function(key, centerN, colorHex, seed) {
         if (_sphPaintSlots.has(key)) return _sphPaintSlots.get(key);
         const idx = _sphPaintFindFreeIndex();
+        if (typeof log === 'function') log('[sph-paint-add] key=' + key + ' color=#' + colorHex.toString(16).padStart(6,'0') + ' idx=' + idx + ' n=(' + centerN.x.toFixed(2) + ',' + centerN.y.toFixed(2) + ',' + centerN.z.toFixed(2) + ')', idx >= 0 ? 'ok' : 'err');
         if (idx < 0) return -1;
         _sphPaintSlots.set(key, idx);
         sphPaintUniforms.uPaintCenter.value[idx].copy(centerN);
@@ -3494,9 +3495,13 @@
     const SPH_PAINT_FULL_PLAY_MS = 5 * 60 * 1000;             // 最大半径到達までの累積再生時間 (5 分)
     const SPH_PAINT_FADE_MS = 30 * 1000;                       // fade-out 連動の自然消滅時間 (30 秒)
     window.__sphVideoTreePaintStateUpdate = function(treeId, vid, playing, accumPlayMs) {
+      if (typeof log === 'function') log('[sph-paint-recv] treeId=' + treeId + ' vid=' + (vid||'(empty)') + ' playing=' + playing + ' acc=' + (accumPlayMs|0) + 'ms', 'ok');
       if (!treeId) return;
       const t = _sphVideoTrees.find((s) => s.treeId === treeId && s.state !== 'free' && s.kind !== 'random');
-      if (!t || !t.paint) return;
+      if (!t || !t.paint) {
+        if (typeof log === 'function') log('[sph-paint-recv] skip: no matching slot treeId=' + treeId, 'warn');
+        return;
+      }
       t.paint.vid = vid || t.paint.vid;
       t.paint.playing = !!playing;
       t.paint.localStartAcc = Math.max(0, accumPlayMs || 0);
