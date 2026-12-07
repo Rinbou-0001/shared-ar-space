@@ -3527,9 +3527,10 @@
       t.paint.localStartAcc = Math.max(0, accumPlayMs || 0);
       t.paint.localStartT = Date.now();
       // 初回: shader slot に登録 (色算定も含む)
+      //   塗り色は SPHERE_PAINT_PALETTE (235 上限)、Pulse と同じ hash index → 色相家族対応
       if (!t.paint.registered && typeof window.__sphPaintAdd === 'function' && t.paint.vid) {
-        const colorHex = (typeof window.__radialColorFromVideoId === 'function')
-          ? window.__radialColorFromVideoId(t.paint.vid) : 0xffffff;
+        const colorHex = (typeof window.__paintColorFromVideoId === 'function')
+          ? window.__paintColorFromVideoId(t.paint.vid) : 0xffffff;
         const idx = window.__sphPaintAdd(treeId, t.paint.normal, colorHex, t.paint.seed);
         if (idx >= 0) t.paint.registered = true;
       }
@@ -3815,6 +3816,12 @@
       0x22d3ee, 0xf472b6, 0xa78bfa, 0xfacc15, 0x4ade80,
       0xf97316, 0x60a5fa, 0xef4444, 0xec4899, 0x14b8a6,
     ];
+    // 球面侵食塗り専用パレット (235 上限、Pulse と同じ hash index で色相家族対応)
+    //   idx 対応: 0=cyan 1=pink 2=violet 3=yellow 4=green 5=orange 6=blue 7=red 8=magenta 9=teal
+    const SPHERE_PAINT_PALETTE = [
+      0x00EBCB, 0xEB008D, 0x8100EB, 0xEBCB00, 0x33EB00,
+      0xEB6600, 0x002FEB, 0xEB3300, 0xEB0066, 0x00EBB4,
+    ];
     let _radialWave = null;
     // CPU 側 pulse 状態 (uniform と同期)
     const _radialPulseBirths = new Array(RADIAL_PULSE_COUNT).fill(-1000);
@@ -3954,6 +3961,18 @@
       }
       const idx = Math.abs(hash) % RADIAL_COLOR_PRESETS.length;
       return RADIAL_COLOR_PRESETS[idx];
+    };
+    // 球面侵食塗り用の色: Pulse と同じ hash index で SPHERE_PAINT_PALETTE を参照
+    //   → Pulse と塗りが常に同じ色相家族 (赤 Pulse → 赤塗り、青 Pulse → 青塗り)
+    window.__paintColorFromVideoId = function(vid) {
+      if (typeof vid !== 'string' || !vid) return SPHERE_PAINT_PALETTE[0];
+      let hash = 0;
+      for (let i = 0; i < vid.length; i++) {
+        hash = ((hash << 5) - hash) + vid.charCodeAt(i);
+        hash |= 0;
+      }
+      const idx = Math.abs(hash) % SPHERE_PAINT_PALETTE.length;
+      return SPHERE_PAINT_PALETTE[idx];
     };
 
     // ===== 効果11: Shibuya ポリゴン街並みタイルへの色伝播 (床面 radial wave と完全同期) =====
