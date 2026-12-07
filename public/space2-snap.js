@@ -13,13 +13,16 @@
   //   face.sign: 法線向き (+1|-1)
   //   face.ua / face.va: 接線 2 軸 (パネル u = 右方向, v = 上方向 (SVG 反転前の論理軸))
   //   face.uRange / face.vRange: 世界座標範囲
+  // wall-box local 空間基準 (常に [-1, 1] × [-1, 1]、WALLBOX_SIZE=2m の半辺 = 1m)
+  //   plane / sphere モード問わずパネル UI の範囲は不変。world 変換は wall-box 位置+回転で動的
+  const WALLBOX_HALF = 1;
   const FACES = [
-    { label: 'A', name: '+X', axis: 'x', sign: +1, ua: 'z', va: 'y', uRange: [-1.5, 1.5], vRange: [0, 3] },
-    { label: 'B', name: '-X', axis: 'x', sign: -1, ua: 'z', va: 'y', uRange: [-1.5, 1.5], vRange: [0, 3] },
-    { label: 'C', name: '+Y', axis: 'y', sign: +1, ua: 'x', va: 'z', uRange: [-1.5, 1.5], vRange: [-1.5, 1.5] },
-    { label: 'D', name: '-Y', axis: 'y', sign: -1, ua: 'x', va: 'z', uRange: [-1.5, 1.5], vRange: [-1.5, 1.5] },
-    { label: 'E', name: '+Z', axis: 'z', sign: +1, ua: 'x', va: 'y', uRange: [-1.5, 1.5], vRange: [0, 3] },
-    { label: 'F', name: '-Z', axis: 'z', sign: -1, ua: 'x', va: 'y', uRange: [-1.5, 1.5], vRange: [0, 3] },
+    { label: 'A', name: '+X', axis: 'x', sign: +1, ua: 'z', va: 'y', uRange: [-WALLBOX_HALF, WALLBOX_HALF], vRange: [-WALLBOX_HALF, WALLBOX_HALF] },
+    { label: 'B', name: '-X', axis: 'x', sign: -1, ua: 'z', va: 'y', uRange: [-WALLBOX_HALF, WALLBOX_HALF], vRange: [-WALLBOX_HALF, WALLBOX_HALF] },
+    { label: 'C', name: '+Y', axis: 'y', sign: +1, ua: 'x', va: 'z', uRange: [-WALLBOX_HALF, WALLBOX_HALF], vRange: [-WALLBOX_HALF, WALLBOX_HALF] },
+    { label: 'D', name: '-Y', axis: 'y', sign: -1, ua: 'x', va: 'z', uRange: [-WALLBOX_HALF, WALLBOX_HALF], vRange: [-WALLBOX_HALF, WALLBOX_HALF] },
+    { label: 'E', name: '+Z', axis: 'z', sign: +1, ua: 'x', va: 'y', uRange: [-WALLBOX_HALF, WALLBOX_HALF], vRange: [-WALLBOX_HALF, WALLBOX_HALF] },
+    { label: 'F', name: '-Z', axis: 'z', sign: -1, ua: 'x', va: 'y', uRange: [-WALLBOX_HALF, WALLBOX_HALF], vRange: [-WALLBOX_HALF, WALLBOX_HALF] },
   ];
   const faceByName = (name) => FACES.find((f) => f.name === name);
   const faceByLabel = (label) => FACES.find((f) => f.label === label);
@@ -113,10 +116,51 @@
     return result;
   }
 
+  // ===== wall-box world ↔ local 変換 =====
+  //   plane: pos = (0, 1, 0), yaw = 0°
+  //   sphere: pos = (0, R+1, 0), yaw = 45° (Three.js の YXZ Euler で Y 周り 45°)
+  //   回転は Y 軸のみなので 2D xz 平面での回転行列で十分
+  let _snapSphRadius = 10;   // STYLE styleConfig から更新
+  function wallBoxCenter() {
+    if (_currentSceneMode === 'sphere') return { x: 0, y: _snapSphRadius + 1, z: 0 };
+    return { x: 0, y: 1, z: 0 };
+  }
+  function wallBoxYawRad() {
+    return (_currentSceneMode === 'sphere') ? (Math.PI / 4) : 0;
+  }
+  // world → wall-box local (translate + inverse Y 回転)
+  function worldToWallBoxLocal(pos) {
+    const c = wallBoxCenter();
+    const dx = pos.x - c.x, dy = pos.y - c.y, dz = pos.z - c.z;
+    const yaw = wallBoxYawRad();
+    const cs = Math.cos(-yaw), sn = Math.sin(-yaw);
+    return { x: dx * cs + dz * sn, y: dy, z: -dx * sn + dz * cs };
+  }
+  // wall-box local → world (Y 回転 + translate)
+  function wallBoxLocalToWorld(local) {
+    const c = wallBoxCenter();
+    const yaw = wallBoxYawRad();
+    const cs = Math.cos(yaw), sn = Math.sin(yaw);
+    return {
+      x: local.x * cs + local.z * sn + c.x,
+      y: local.y + c.y,
+      z: -local.x * sn + local.z * cs + c.z,
+    };
+  }
+
   // ===== 座標変換 =====
-  // 世界座標 (x,y,z) → (u, v) in meters, according to face
+  // world 座標 (x,y,z) → face UV (wall-box local tangent 軸に投影)
   function worldToUV(face, pos) {
-    return { u: pos[face.ua], v: pos[face.va] };
+    const local = worldToWallBoxLocal(pos);
+    return { u: local[face.ua], v: local[face.va] };
+  }
+  // face UV → world (face の法線軸を ±WALLBOX_HALF に固定、tangent 軸に u/v を配置、world へ変換)
+  function uvToWorld(face, u, v) {
+    const local = { x: 0, y: 0, z: 0 };
+    local[face.axis] = face.sign * WALLBOX_HALF;
+    local[face.ua] = u;
+    local[face.va] = v;
+    return wallBoxLocalToWorld(local);
   }
 
   // u,v (meters) → SVG pixel (x, y)。SVG y は上向き反転
@@ -608,8 +652,9 @@
     const c = clients.get(dragState.clientId);
     if (c && dragState.lastU != null && dragState.lastV != null) {
       // 最終位置をクライアント pos に反映 + サーバーへ送信 (移動動作完了時のみ)
-      c.pos[face.ua] = dragState.lastU;
-      c.pos[face.va] = dragState.lastV;
+      //   UV は wall-box local → world 変換して c.pos (world 座標) に書き戻す
+      const wPos = uvToWorld(face, dragState.lastU, dragState.lastV);
+      c.pos.x = wPos.x; c.pos.y = wPos.y; c.pos.z = wPos.z;
       emitForce(dragState.clientId, face.name, dragState.lastU, dragState.lastV);
     }
     dragState = null;
@@ -976,6 +1021,7 @@
     if (sphREl) {
       sphREl.addEventListener('input', () => {
         cfg.sphRadius = Number(sphREl.value);
+        _snapSphRadius = cfg.sphRadius;   // 自身ドラッグでも snap panel の wall-box 変換に反映
         if (sphRVal) sphRVal.textContent = sphREl.value;
         sendCfg();
       });
@@ -1053,6 +1099,7 @@
         }
         if (typeof data.sphRadius === 'number') {
           cfg.sphRadius = data.sphRadius;
+          _snapSphRadius = data.sphRadius;   // snap panel の wall-box 変換に反映
           if (sphREl) sphREl.value = String(data.sphRadius);
           if (sphRVal) sphRVal.textContent = String(data.sphRadius);
         }

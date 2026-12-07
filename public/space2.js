@@ -11110,20 +11110,24 @@
         if (!face) return;
         const u = Number(data.u), v = Number(data.v);
         if (!isFinite(u) || !isFinite(v)) return;
-        const p = new THREE.Vector3().copy(face.center);
-        if (Math.abs(face.normal.x) > 0.5) {
-          // +X/-X 面: u = world z, v = world y
-          p.z = Math.max(-1.5, Math.min(1.5, u));
-          p.y = Math.max(0,    Math.min(3,   v));
-        } else if (Math.abs(face.normal.y) > 0.5) {
-          // +Y/-Y 面: u = world x, v = world z
-          p.x = Math.max(-1.5, Math.min(1.5, u));
-          p.z = Math.max(-1.5, Math.min(1.5, v));
-        } else if (Math.abs(face.normal.z) > 0.5) {
-          // +Z/-Z 面: u = world x, v = world y
-          p.x = Math.max(-1.5, Math.min(1.5, u));
-          p.y = Math.max(0,    Math.min(3,   v));
-        }
+        // u, v は wall-box local 空間の tangent 軸座標 ([-WALLBOX_HALF, WALLBOX_HALF] 範囲)
+        //   face の local normal 軸を ±h に固定、tangent ua/va 軸に u/v を配置、wall-box quaternion + 位置で world へ
+        const localN = (typeof _wallBoxPickedLocalNormal === 'function') ? _wallBoxPickedLocalNormal(face.name) : null;
+        if (!localN) return;
+        const h = WALLBOX_HALF;
+        const uC = Math.max(-h, Math.min(h, u));
+        const vC = Math.max(-h, Math.min(h, v));
+        // localOffset の normal 軸 = sign × h、他 2 軸 = (u, v) を ua / va に割り当て
+        const localPos = new THREE.Vector3();
+        // ua / va は空間軸文字列 ('x'|'y'|'z') ではなく、snap 面定義上の tangent 軸を示す必要あり
+        //   → face の name から ua / va を復元する。シンプルに空間軸へ u/v を割り当て:
+        //      +X/-X: ua=z, va=y / +Y/-Y: ua=x, va=z / +Z/-Z: ua=x, va=y
+        const n = face.name;
+        if (n === '+X' || n === '-X') { localPos.x = localN.x * h; localPos.z = uC; localPos.y = vC; }
+        else if (n === '+Y' || n === '-Y') { localPos.y = localN.y * h; localPos.x = uC; localPos.z = vC; }
+        else { localPos.z = localN.z * h; localPos.x = uC; localPos.y = vC; }
+        // local → world: wall-box quaternion を適用後、position を加算
+        const p = localPos.clone().applyQuaternion(_wallBox.quaternion).add(_wallBox.position);
         camera.position.copy(p);
         const lookAt = p.clone().addScaledVector(face.normal, 10);
         camera.lookAt(lookAt);
