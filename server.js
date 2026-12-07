@@ -1213,6 +1213,7 @@ function getLanIPs() {
 //   パレット色 + branching 40-100 ランダム
 //   space2 クライアントが 1 人でも接続中 (pose 送信済) ならランダム 1 人の視線前方に spawn
 function spawnRandomTreesTick() {
+  console.log('[random-tree-tick] running');
   const candidates = [];
   for (const [, u] of users) {
     if (!u || !u.hasPose) continue;
@@ -1240,6 +1241,7 @@ function spawnRandomTreesTick() {
       fadeAt, nx: rot.nx, ny: rot.ny, nz: rot.nz,
       growth: 150, branching, color,
     });
+    console.log('[random-tree-emit] treeId=' + treeId);
     io.emit('siteAction', {
       clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
       t: Date.now(), treeId,
@@ -1267,6 +1269,7 @@ setInterval(checkRandomTreeExpiry, 10000);                          // 10 秒毎
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => {
+  console.log('[server-version] random-tree-v1');
   const lanIps = getLanIPs();
   console.log(`\n  Shared VR Space (${scheme.toUpperCase()}) - フェーズ5 (VR+マーカー)`);
   console.log(`  ----------------------------`);

@@ -10271,6 +10271,9 @@
             //   (以前は master 分岐があったが、master 不在時に機能しない問題を解消)
           } else if (act === 'tree-spawn-sphere') {
             // 全クライアント: サーバー計算の絶対座標 + treeId を受信してプール配置
+            if (data && data.kind === 'random') {
+              log('[random-tree-recv] treeId=' + (data.treeId || '(none)'), 'ok');
+            }
             if (typeof window.__sphVideoTreeSpawn === 'function') window.__sphVideoTreeSpawn(data);
           } else if (act === 'tree-fade-out') {
             // /youtube 側の通信切断 → サーバーから該当 treeId の fade-out 指令
