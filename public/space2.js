@@ -13666,8 +13666,12 @@
               //   face 幾何中心固定だと /snap drag が render 視点に反映されないため、
               //   平面モードと同じく「アバター位置 = display」モデルに統一。
               _oaDispCenter.copy(_oaSavePos);
-              // display orientation: face の外向き法線を +Z にする向き
-              _oaDispQuat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _pickedFace.normal);
+              // display orientation: 平面モード observer と同じく _oaSaveQuat × _oaFlipQ を採用。
+              //   setFromUnitVectors((0,0,1), face.normal) は法線軸回りの回転が任意となり、
+              //   display の X 軸 (右) が逆向きになるケースで左右反転 view を発生させるため、
+              //   self-snap 直後の camera.quaternion (forward = face.normal、up = world +Y) に
+              //   Y 軸 180° 反転 (_oaFlipQ) を掛けて正しい右軸を得る。
+              _oaDispQuat.copy(_oaSaveQuat).multiply(_oaFlipQ);
               _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
               _plateW = WALLBOX_SIZE;
               _plateH = WALLBOX_SIZE;
