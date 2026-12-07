@@ -2649,14 +2649,20 @@
       opts = opts || {};
       const duration = (typeof opts.duration === 'number' && opts.duration > 0) ? opts.duration : 900;
       const overshoot = (typeof opts.overshoot === 'number' && opts.overshoot >= 0) ? opts.overshoot : 2.6;
+      // anchor:
+      //   'bottom' (既定, 原仕様): bounds.min.y を測って object.position.y を補正 → bottom = pivot
+      //   'pivot' : 補正しない → object の local y=0 がそのまま pivot (呼出側で既に接地点合わせ済みの場合に使用)
+      const anchor = (opts.anchor === 'pivot') ? 'pivot' : 'bottom';
       if (object.parent) throw new Error('VerticalPop: pass an unparented object.');
       const group = new THREE.Group();
       group.add(object);
-      object.updateWorldMatrix(true, true);
-      object.traverse((o) => { if (o.isInstancedMesh && typeof o.computeBoundingBox === 'function') o.computeBoundingBox(); });
-      const bounds = new THREE.Box3().setFromObject(object);
-      if (!bounds.isEmpty()) {
-        object.position.y -= bounds.min.y;
+      if (anchor === 'bottom') {
+        object.updateWorldMatrix(true, true);
+        object.traverse((o) => { if (o.isInstancedMesh && typeof o.computeBoundingBox === 'function') o.computeBoundingBox(); });
+        const bounds = new THREE.Box3().setFromObject(object);
+        if (!bounds.isEmpty()) {
+          object.position.y -= bounds.min.y;
+        }
       }
       let start = null;
       function seek(t) {
@@ -3039,7 +3045,9 @@
         //   tree.group 本体に SPH_VT_SCALE を適用 → wrap group (= pop.group) 側の scale は (1,1,1) 基準
         //   fade-out は wrap group に uniform scale で適用 (従来通り 1→0)
         tree.group.scale.setScalar(SPH_VT_SCALE);
-        const pop = _createVerticalPop(THREE, tree.group, { duration: 900, overshoot: 2.6 });
+        // anchor: 'pivot' → tree の local y=0 (トランク根元) を球面接地点として維持
+        //   (bottom 補正を行うとボクセル箱の負 y 突出分だけ浮いてしまうため)
+        const pop = _createVerticalPop(THREE, tree.group, { duration: 900, overshoot: 2.6, anchor: 'pivot' });
         const g = pop.group;
         g.name = 'sph-video-tree-' + i;
         g.visible = false;
