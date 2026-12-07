@@ -943,9 +943,15 @@ io.on('connection', (socket) => {
         const nowMs = Date.now();
         const nextPlaying = (data.playing === true);
         const vid = (typeof data.target === 'string') ? data.target : entry.currentVid;
-        // 直前が play 中なら経過分を accumPlayMs に積む
+        const vidChanged = (vid && vid !== entry.currentVid);
+        // 直前が play 中なら経過分を accumPlayMs に積む (旧動画のフラッシュ)
         if (entry.playing && entry.playStartAt !== null) {
           entry.accumPlayMs += Math.max(0, nowMs - entry.playStartAt);
+        }
+        // 動画切替検出 → 新 session として accumPlayMs をリセット
+        //   (client 側は新 vid を検知して新 paint slot を作成、旧 slot は fade まで残存)
+        if (vidChanged) {
+          entry.accumPlayMs = 0;
         }
         entry.playing = nextPlaying;
         entry.playStartAt = nextPlaying ? nowMs : null;

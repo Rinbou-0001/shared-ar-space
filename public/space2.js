@@ -3214,16 +3214,10 @@
           birthT: 0, fadeStartT: 0, curScale: 0,
           kind: 'yt',           // 'yt' | 'random'
           videoId: null, treeId: null,
-          // 球面侵食塗り (sphere paint) 状態
+          // 球面侵食塗り (sphere paint) 状態 — 多 session 対応 (動画切替で新 session 追加)
           paint: {
             normal: new THREE.Vector3(),   // 球面 obj space 中心 normal (spawn 時にコピー)
-            seed: Math.random() * 1000,    // ノイズ seed
-            vid: null,                     // 直近再生中 videoId (色算定用)
-            playing: false,
-            localStartAcc: 0,              // ms: 受信時点の累積再生 ms
-            localStartT: 0,                // Date.now() at receive
-            fadeStartT: 0,                 // 0 = no fade、非 0 = fade 開始 performance.now()
-            registered: false,             // shader slot に登録済か
+            sessions: [],                  // [{ key, vid, color, seed, localStartAcc, localStartT, playing, fadeStartT, registered }]
           },
         });
       }
@@ -3280,16 +3274,16 @@
       slot.treeId = treeId;
       slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
       slot.kind = (data.kind === 'random') ? 'random' : 'yt';
-      // sphere paint: 位置 normal を記録 (shader には obj space で渡す = ピボット回転は材質側で同期)
+      // sphere paint: 位置 normal を記録。session 配列は空初期化 (新動画開始時に push される)
       if (slot.paint) {
         slot.paint.normal.copy(n);
-        slot.paint.seed = Math.random() * 1000;
-        slot.paint.vid = null;
-        slot.paint.playing = false;
-        slot.paint.localStartAcc = 0;
-        slot.paint.localStartT = Date.now();
-        slot.paint.fadeStartT = 0;
-        slot.paint.registered = false;
+        // 既存 session があれば shader slot を全解放してから配列をクリア (slot 再利用)
+        if (slot.paint.sessions.length > 0 && typeof window.__sphPaintRemove === 'function') {
+          for (const s of slot.paint.sessions) {
+            if (s.registered) { try { window.__sphPaintRemove(s.key); } catch (_) {} }
+          }
+        }
+        slot.paint.sessions.length = 0;
       }
       // pulse 色: random → data.color、yt → videoId ハッシュ
       let pulseColor = null;
@@ -3500,9 +3494,12 @@
         if (t.treeId === treeId && (t.state === 'fade-in' || t.state === 'active')) {
           t.state = 'fade-out';
           t.fadeStartT = now;
-          // 球面侵食塗り: 30 秒 fade を開始 (fade-out 連動)
-          if (t.paint && t.paint.registered && t.paint.fadeStartT === 0) {
-            t.paint.fadeStartT = performance.now();
+          // 球面侵食塗り: 全 session を 30 秒 fade 開始
+          if (t.paint && Array.isArray(t.paint.sessions)) {
+            const nowFade = performance.now();
+            for (const sess of t.paint.sessions) {
+              if (sess.registered && sess.fadeStartT === 0) sess.fadeStartT = nowFade;
+            }
           }
           if (typeof log === 'function') log('[sph-vt] fade-out id=' + treeId + ' (/youtube disconnect)', 'warn');
           return;
@@ -3516,57 +3513,78 @@
     const SPH_PAINT_FADE_MS = 30 * 1000;                       // fade-out 連動の自然消滅時間 (30 秒)
     window.__sphVideoTreePaintStateUpdate = function(treeId, vid, playing, accumPlayMs) {
       if (typeof log === 'function') log('[sph-paint-recv] treeId=' + treeId + ' vid=' + (vid||'(empty)') + ' playing=' + playing + ' acc=' + (accumPlayMs|0) + 'ms', 'ok');
-      if (!treeId) return;
+      if (!treeId || !vid) return;
       const t = _sphVideoTrees.find((s) => s.treeId === treeId && s.state !== 'free' && s.kind !== 'random');
       if (!t || !t.paint) {
         if (typeof log === 'function') log('[sph-paint-recv] skip: no matching slot treeId=' + treeId, 'warn');
         return;
       }
-      t.paint.vid = vid || t.paint.vid;
-      t.paint.playing = !!playing;
-      t.paint.localStartAcc = Math.max(0, accumPlayMs || 0);
-      t.paint.localStartT = Date.now();
-      // 初回: shader slot に登録 (色算定も含む)
-      //   塗り色は SPHERE_PAINT_PALETTE (235 上限)、Pulse と同じ hash index → 色相家族対応
-      if (!t.paint.registered && typeof window.__sphPaintAdd === 'function' && t.paint.vid) {
-        const colorHex = (typeof window.__paintColorFromVideoId === 'function')
-          ? window.__paintColorFromVideoId(t.paint.vid) : 0xffffff;
-        const idx = window.__sphPaintAdd(treeId, t.paint.normal, colorHex, t.paint.seed);
-        if (idx >= 0) t.paint.registered = true;
+      const sessions = t.paint.sessions;
+      // 同じ vid のアクティブ session (fade 中でない) を探して継続
+      let sess = sessions.find((s) => s.vid === vid && s.registered && s.fadeStartT === 0);
+      if (sess) {
+        sess.playing = !!playing;
+        sess.localStartAcc = Math.max(0, accumPlayMs || 0);
+        sess.localStartT = Date.now();
+        return;
       }
-      // video 切替で色更新
-      if (t.paint.registered && t.paint.vid && typeof window.__sphPaintAdd === 'function') {
-        // 再登録不要、ただし色は再計算して書き戻す (vid 変更で videoId ハッシュが変わる)
-        // 既存の slot を remove+add する代わりに単純に color 書換えしたいが、現 API は radius/fade のみ更新。
-        // 将来 vid 変更時のみ呼び出す __sphPaintSetColor を追加可能。今は初回の色を保持 (単純化のため)。
+      // 新 vid 受信: 既存の最新 session を "凍結" (playing=false、現時点の accum で止める)
+      //   → 旧 session は fade-out まで現在サイズを維持
+      for (const old of sessions) {
+        if (!old.registered || old.fadeStartT > 0) continue;
+        if (old.playing) {
+          old.localStartAcc += Math.max(0, Date.now() - old.localStartT);
+          old.playing = false;
+        }
       }
+      // 新 session 作成 + shader slot 登録 (色は SPHERE_PAINT_PALETTE)
+      if (typeof window.__sphPaintAdd !== 'function') return;
+      const colorHex = (typeof window.__paintColorFromVideoId === 'function')
+        ? window.__paintColorFromVideoId(vid) : 0xffffff;
+      const seed = Math.random() * 1000;
+      const key = treeId + '|' + vid + '|' + Date.now().toString(36);
+      const idx = window.__sphPaintAdd(key, t.paint.normal, colorHex, seed);
+      if (idx < 0) {
+        if (typeof log === 'function') log('[sph-paint-recv] skip: pool full treeId=' + treeId + ' vid=' + vid, 'warn');
+        return;
+      }
+      sessions.push({
+        key, vid, color: colorHex, seed,
+        localStartAcc: Math.max(0, accumPlayMs || 0),
+        localStartT: Date.now(),
+        playing: !!playing,
+        fadeStartT: 0,
+        registered: true,
+      });
     };
     window.__sphPaintTick = function(/*dt*/) {
       if (window.__sceneMode !== 'sphere') return;
       const nowMs = Date.now();
       const nowPerf = performance.now();
       for (const t of _sphVideoTrees) {
-        if (!t.paint || !t.paint.registered) continue;
-        // 累積再生時間 (live)
-        let accMs = t.paint.localStartAcc;
-        if (t.paint.playing) accMs += Math.max(0, nowMs - t.paint.localStartT);
-        // 半径: 仕様 iii (累積再生時間 ∝ 面積) → 球面キャップ面積 ∝ θ² なので θ ∝ √time
-        //   10s: ~5.5° (R=10 で ~96cm), 30s: ~9.5° (~1.65m), 300s(5分): 30° (最大)
-        const tNorm = Math.min(1, Math.max(0, accMs / SPH_PAINT_FULL_PLAY_MS));
-        const radius = Math.sqrt(tNorm) * SPH_PAINT_MAX_RAD;
-        // Fade
-        let fade = 1;
-        if (t.paint.fadeStartT > 0) {
-          fade = Math.max(0, 1 - (nowPerf - t.paint.fadeStartT) / SPH_PAINT_FADE_MS);
+        if (!t.paint || !t.paint.sessions || t.paint.sessions.length === 0) continue;
+        let needCleanup = false;
+        for (const sess of t.paint.sessions) {
+          if (!sess.registered) { needCleanup = true; continue; }
+          let accMs = sess.localStartAcc;
+          if (sess.playing) accMs += Math.max(0, nowMs - sess.localStartT);
+          const tNorm = Math.min(1, Math.max(0, accMs / SPH_PAINT_FULL_PLAY_MS));
+          const radius = Math.sqrt(tNorm) * SPH_PAINT_MAX_RAD;
+          let fade = 1;
+          if (sess.fadeStartT > 0) {
+            fade = Math.max(0, 1 - (nowPerf - sess.fadeStartT) / SPH_PAINT_FADE_MS);
+          }
+          if (typeof window.__sphPaintUpdate === 'function') {
+            window.__sphPaintUpdate(sess.key, radius, fade);
+          }
+          if (sess.fadeStartT > 0 && fade <= 0) {
+            if (typeof window.__sphPaintRemove === 'function') window.__sphPaintRemove(sess.key);
+            sess.registered = false;
+            needCleanup = true;
+          }
         }
-        if (typeof window.__sphPaintUpdate === 'function') {
-          window.__sphPaintUpdate(t.treeId, radius, fade);
-        }
-        // fade 完了 → slot 解放
-        if (t.paint.fadeStartT > 0 && fade <= 0) {
-          if (typeof window.__sphPaintRemove === 'function') window.__sphPaintRemove(t.treeId);
-          t.paint.registered = false;
-          t.paint.fadeStartT = 0;
+        if (needCleanup) {
+          t.paint.sessions = t.paint.sessions.filter((s) => s.registered);
         }
       }
     };
