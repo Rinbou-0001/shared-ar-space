@@ -1116,11 +1116,15 @@ io.on('connection', (socket) => {
     if (!sender) return;
     if (!data || typeof data.targetId !== 'string' || typeof data.tag !== 'string') return;
     if (!ALLOWED_CUSTOM_TAGS.has(data.tag)) return;
-    // master 以外の送信は、自分自身への plate1/plate2/top/left/right のセルフタグに限定許可
+    // master 以外の送信は、自分自身への plate1/plate2/top/left/right/snap のセルフタグに限定許可
+    //   ただし snap-panel は snap タグに限り任意の targetId へ設定可能 (/snap 操作の auto-ON 用)
     const SELF_ALLOWED = new Set(['plate1', 'plate2', 'top', 'left', 'right', 'snap']);
     if (sender.role !== 'master') {
-      if (data.targetId !== socket.id) return;
-      if (!SELF_ALLOWED.has(data.tag)) return;
+      const isSnapPanelSnap = (sender.role === 'snap-panel' && data.tag === 'snap');
+      if (!isSnapPanelSnap) {
+        if (data.targetId !== socket.id) return;
+        if (!SELF_ALLOWED.has(data.tag)) return;
+      }
     }
     const target = users.get(data.targetId);
     if (!target) return;
