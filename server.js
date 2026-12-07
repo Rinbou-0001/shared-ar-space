@@ -347,6 +347,18 @@ io.on('connection', (socket) => {
       nx: entry.nx, ny: entry.ny, nz: entry.nz,
       growth: entry.growth, branching: entry.branching,
     });
+    // 球面侵食塗り: 現在の paint state を resync
+    {
+      const nowMs = Date.now();
+      const effectiveAccum = (entry.accumPlayMs || 0) +
+        ((entry.playing && entry.playStartAt !== null) ? Math.max(0, nowMs - entry.playStartAt) : 0);
+      socket.emit('siteAction', {
+        clientId: 'server', site: 'server', action: 'tree-paint-state',
+        t: nowMs, treeId: entry.treeId, target: entry.currentVid || '',
+        playing: !!entry.playing, accumPlayMs: effectiveAccum,
+        serverNow: nowMs,
+      });
+    }
     // Q2: comments 順に resync
     if (Array.isArray(entry.comments)) {
       for (const c of entry.comments) {
@@ -885,6 +897,11 @@ io.on('connection', (socket) => {
         activeTrees.set(socket.id, {
           treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 15,
           comments: [], replies: {},   // Q2: comment / reply 履歴
+          // 球面侵食塗り (sphere paint) 状態
+          currentVid: null,            // 直近に play された videoId (色算定用)
+          playing: false,              // 再生中フラグ
+          accumPlayMs: 0,              // 累積再生ミリ秒
+          playStartAt: null,           // 再生開始サーバー時刻 (null = 停止中)
         });
         const spawnPayload = {
           clientId: 'server',
@@ -915,6 +932,31 @@ io.on('connection', (socket) => {
     // Q2: /youtube yt-reply → 親コメントの replies 配列に追加 + treeId 添付再 broadcast
     //   親不在時: パターン一致でシードコメント (*-seed-\d+) と判定した場合のみ auto-create
     //   (通信不良 / ID 不一致との区別を保つ。シード以外の orphan は警告ログで止める)
+    // 球面侵食塗り: /youtube socket から video-play-state を受けたら paint state を更新 + broadcast
+    if (data.action === 'video-play-state') {
+      const entry = activeTrees.get(socket.id);
+      if (entry) {
+        const nowMs = Date.now();
+        const nextPlaying = (data.playing === true);
+        const vid = (typeof data.target === 'string') ? data.target : entry.currentVid;
+        // 直前が play 中なら経過分を accumPlayMs に積む
+        if (entry.playing && entry.playStartAt !== null) {
+          entry.accumPlayMs += Math.max(0, nowMs - entry.playStartAt);
+        }
+        entry.playing = nextPlaying;
+        entry.playStartAt = nextPlaying ? nowMs : null;
+        entry.currentVid = vid;
+        // 送信時点での「有効累積再生時間」(= play 中なら現在セッション分も加算した total)
+        const effectiveAccum = entry.accumPlayMs +
+          ((entry.playing && entry.playStartAt !== null) ? Math.max(0, nowMs - entry.playStartAt) : 0);
+        io.emit('siteAction', {
+          clientId: 'server', site: 'server', action: 'tree-paint-state',
+          t: nowMs, treeId: entry.treeId, target: vid || '',
+          playing: nextPlaying, accumPlayMs: effectiveAccum,
+          serverNow: nowMs,
+        });
+      }
+    }
     if (data.action === 'yt-reply') {
       const entry = activeTrees.get(socket.id);
       if (entry && data.replyId && data.parent) {

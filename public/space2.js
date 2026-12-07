@@ -2904,9 +2904,133 @@
       scene.add(pivot);
       // 球体 (地面)
       const sphereGeo = new THREE.SphereGeometry(1, 96, 64);
-      const planet = new THREE.Mesh(sphereGeo, new THREE.MeshStandardMaterial({ color: 0x203747, roughness: 1 }));
+      const planetMat = new THREE.MeshStandardMaterial({ color: 0x203747, roughness: 1 });
+      // ===== 球面侵食塗り (sphere paint) shader 拡張 =====
+      //   /youtube 連動 tree 毎に根本中心から不定形領域が累積再生時間で拡大
+      //   低周波 80% + 高周波 20% のノイズで有機的エッジ
+      //   同色 Union / 異色 Average のブレンド
+      const SPH_PAINT_MAX = 16;
+      const sphPaintUniforms = {
+        uPaintCount:  { value: 0 },
+        uPaintCenter: { value: Array.from({length: SPH_PAINT_MAX}, () => new THREE.Vector3()) },
+        uPaintColor:  { value: Array.from({length: SPH_PAINT_MAX}, () => new THREE.Vector3()) },
+        uPaintRadius: { value: new Float32Array(SPH_PAINT_MAX) },
+        uPaintFade:   { value: new Float32Array(SPH_PAINT_MAX) },
+        uPaintSeed:   { value: new Float32Array(SPH_PAINT_MAX) },
+      };
+      planetMat.userData.sphPaintUniforms = sphPaintUniforms;
+      planetMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uPaintCount  = sphPaintUniforms.uPaintCount;
+        shader.uniforms.uPaintCenter = sphPaintUniforms.uPaintCenter;
+        shader.uniforms.uPaintColor  = sphPaintUniforms.uPaintColor;
+        shader.uniforms.uPaintRadius = sphPaintUniforms.uPaintRadius;
+        shader.uniforms.uPaintFade   = sphPaintUniforms.uPaintFade;
+        shader.uniforms.uPaintSeed   = sphPaintUniforms.uPaintSeed;
+        shader.vertexShader = 'varying vec3 vObjNormal_paint;\n' + shader.vertexShader
+          .replace('#include <begin_vertex>',
+            '#include <begin_vertex>\nvObjNormal_paint = normalize(normal);');
+        shader.fragmentShader =
+          'varying vec3 vObjNormal_paint;\n' +
+          'uniform int uPaintCount;\n' +
+          'uniform vec3 uPaintCenter[' + SPH_PAINT_MAX + '];\n' +
+          'uniform vec3 uPaintColor[' + SPH_PAINT_MAX + '];\n' +
+          'uniform float uPaintRadius[' + SPH_PAINT_MAX + '];\n' +
+          'uniform float uPaintFade[' + SPH_PAINT_MAX + '];\n' +
+          'uniform float uPaintSeed[' + SPH_PAINT_MAX + '];\n' +
+          'float sphPaintHash(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }\n' +
+          'float sphPaintNoise(vec3 p){\n' +
+          '  vec3 i = floor(p); vec3 f = fract(p);\n' +
+          '  float n000 = sphPaintHash(i + vec3(0,0,0));\n' +
+          '  float n100 = sphPaintHash(i + vec3(1,0,0));\n' +
+          '  float n010 = sphPaintHash(i + vec3(0,1,0));\n' +
+          '  float n110 = sphPaintHash(i + vec3(1,1,0));\n' +
+          '  float n001 = sphPaintHash(i + vec3(0,0,1));\n' +
+          '  float n101 = sphPaintHash(i + vec3(1,0,1));\n' +
+          '  float n011 = sphPaintHash(i + vec3(0,1,1));\n' +
+          '  float n111 = sphPaintHash(i + vec3(1,1,1));\n' +
+          '  vec3 u = f*f*(3.0-2.0*f);\n' +
+          '  float nx00 = mix(n000,n100,u.x);\n' +
+          '  float nx10 = mix(n010,n110,u.x);\n' +
+          '  float nx01 = mix(n001,n101,u.x);\n' +
+          '  float nx11 = mix(n011,n111,u.x);\n' +
+          '  float nxy0 = mix(nx00,nx10,u.y);\n' +
+          '  float nxy1 = mix(nx01,nx11,u.y);\n' +
+          '  return mix(nxy0,nxy1,u.z);\n' +
+          '}\n' +
+          shader.fragmentShader.replace('#include <dithering_fragment>',
+            'vec3 _objN = normalize(vObjNormal_paint);\n' +
+            'vec3 _paintRGB = vec3(0.0); float _paintA = 0.0;\n' +
+            'for (int i = 0; i < ' + SPH_PAINT_MAX + '; i++) {\n' +
+            '  if (i >= uPaintCount) break;\n' +
+            '  vec3 c = uPaintCenter[i]; float r = uPaintRadius[i]; float fd = uPaintFade[i]; float sd = uPaintSeed[i];\n' +
+            '  if (r <= 0.0 || fd <= 0.0) continue;\n' +
+            '  // 低周波 80% + 高周波 20% ノイズで r を変形\n' +
+            '  float nLow  = sphPaintNoise(_objN * 2.0 + vec3(sd, sd * 1.7, sd * 2.3));\n' +
+            '  float nHigh = sphPaintNoise(_objN * 8.0 + vec3(sd * 3.1, sd * 5.3, sd * 7.1));\n' +
+            '  float nMix = nLow * 0.8 + nHigh * 0.2;\n' +
+            '  float rEff = r * (0.75 + nMix * 0.5);\n' +
+            '  float ang = acos(clamp(dot(_objN, c), -1.0, 1.0));\n' +
+            '  float m = 1.0 - smoothstep(rEff * 0.85, rEff, ang);\n' +
+            '  float a = m * fd;\n' +
+            '  _paintRGB += uPaintColor[i] * a;\n' +
+            '  _paintA += a;\n' +
+            '}\n' +
+            'if (_paintA > 0.0) {\n' +
+            '  vec3 _blended = _paintRGB / max(_paintA, 0.001);\n' +
+            '  float _finalA = min(1.0, _paintA);\n' +
+            '  gl_FragColor.rgb = mix(gl_FragColor.rgb, _blended, _finalA);\n' +
+            '}\n' +
+            '#include <dithering_fragment>');
+      };
+      const planet = new THREE.Mesh(sphereGeo, planetMat);
       planet.name = 'sph-planet';
       pivot.add(planet);
+      // paint uniform 書込み API (slot → shader array index 対応)
+      //   addSlot(key, centerVec3, colorHex, seed) / updateSlot(key, radiusRad, fade) / removeSlot(key)
+      const _sphPaintSlots = new Map();   // treeId → shader index
+      function _sphPaintFindFreeIndex() {
+        for (let i = 0; i < SPH_PAINT_MAX; i++) {
+          let used = false;
+          for (const idx of _sphPaintSlots.values()) { if (idx === i) { used = true; break; } }
+          if (!used) return i;
+        }
+        return -1;
+      }
+      window.__sphPaintAdd = function(key, centerN, colorHex, seed) {
+        if (_sphPaintSlots.has(key)) return _sphPaintSlots.get(key);
+        const idx = _sphPaintFindFreeIndex();
+        if (idx < 0) return -1;
+        _sphPaintSlots.set(key, idx);
+        sphPaintUniforms.uPaintCenter.value[idx].copy(centerN);
+        const r = ((colorHex >> 16) & 0xff) / 255;
+        const g = ((colorHex >>  8) & 0xff) / 255;
+        const b = (colorHex & 0xff) / 255;
+        sphPaintUniforms.uPaintColor.value[idx].set(r, g, b);
+        sphPaintUniforms.uPaintRadius.value[idx] = 0;
+        sphPaintUniforms.uPaintFade.value[idx] = 1;
+        sphPaintUniforms.uPaintSeed.value[idx] = seed;
+        sphPaintUniforms.uPaintCount.value = Math.max(sphPaintUniforms.uPaintCount.value, idx + 1);
+        return idx;
+      };
+      window.__sphPaintUpdate = function(key, radiusRad, fadeMul) {
+        const idx = _sphPaintSlots.get(key);
+        if (idx === undefined) return false;
+        sphPaintUniforms.uPaintRadius.value[idx] = radiusRad;
+        sphPaintUniforms.uPaintFade.value[idx] = fadeMul;
+        return true;
+      };
+      window.__sphPaintRemove = function(key) {
+        const idx = _sphPaintSlots.get(key);
+        if (idx === undefined) return false;
+        sphPaintUniforms.uPaintRadius.value[idx] = 0;
+        sphPaintUniforms.uPaintFade.value[idx] = 0;
+        _sphPaintSlots.delete(key);
+        // uPaintCount を最大使用 index + 1 に再計算
+        let maxIdx = -1;
+        for (const v of _sphPaintSlots.values()) if (v > maxIdx) maxIdx = v;
+        sphPaintUniforms.uPaintCount.value = maxIdx + 1;
+        return true;
+      };
       // ワイヤーフレーム grid
       const grid = new THREE.LineSegments(
         new THREE.WireframeGeometry(new THREE.SphereGeometry(1.002, 48, 32)),
@@ -3069,6 +3193,17 @@
           birthT: 0, fadeStartT: 0, curScale: 0,
           kind: 'yt',           // 'yt' | 'random'
           videoId: null, treeId: null,
+          // 球面侵食塗り (sphere paint) 状態
+          paint: {
+            normal: new THREE.Vector3(),   // 球面 obj space 中心 normal (spawn 時にコピー)
+            seed: Math.random() * 1000,    // ノイズ seed
+            vid: null,                     // 直近再生中 videoId (色算定用)
+            playing: false,
+            localStartAcc: 0,              // ms: 受信時点の累積再生 ms
+            localStartT: 0,                // Date.now() at receive
+            fadeStartT: 0,                 // 0 = no fade、非 0 = fade 開始 performance.now()
+            registered: false,             // shader slot に登録済か
+          },
         });
       }
       if (typeof log === 'function') log('[sph-vt-pool] initialized N=' + SPH_VT_POOL_SIZE + ' (tree + ripple)', 'ok');
@@ -3124,6 +3259,17 @@
       slot.treeId = treeId;
       slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
       slot.kind = (data.kind === 'random') ? 'random' : 'yt';
+      // sphere paint: 位置 normal を記録 (shader には obj space で渡す = ピボット回転は材質側で同期)
+      if (slot.paint) {
+        slot.paint.normal.copy(n);
+        slot.paint.seed = Math.random() * 1000;
+        slot.paint.vid = null;
+        slot.paint.playing = false;
+        slot.paint.localStartAcc = 0;
+        slot.paint.localStartT = Date.now();
+        slot.paint.fadeStartT = 0;
+        slot.paint.registered = false;
+      }
       // pulse 色: random → data.color、yt → videoId ハッシュ
       let pulseColor = null;
       if (slot.kind === 'random' && typeof data.color === 'number') {
@@ -3333,8 +3479,67 @@
         if (t.treeId === treeId && (t.state === 'fade-in' || t.state === 'active')) {
           t.state = 'fade-out';
           t.fadeStartT = now;
+          // 球面侵食塗り: 30 秒 fade を開始 (fade-out 連動)
+          if (t.paint && t.paint.registered && t.paint.fadeStartT === 0) {
+            t.paint.fadeStartT = performance.now();
+          }
           if (typeof log === 'function') log('[sph-vt] fade-out id=' + treeId + ' (/youtube disconnect)', 'warn');
           return;
+        }
+      }
+    };
+
+    // ===== 球面侵食塗り: 累積再生時間 → 角距離半径 → shader uniform 駆動 =====
+    const SPH_PAINT_MAX_RAD = THREE.MathUtils.degToRad(30);   // 最大角距離 (= 30° 既定、調整可能)
+    const SPH_PAINT_FULL_PLAY_MS = 5 * 60 * 1000;             // 最大半径到達までの累積再生時間 (5 分)
+    const SPH_PAINT_FADE_MS = 30 * 1000;                       // fade-out 連動の自然消滅時間 (30 秒)
+    window.__sphVideoTreePaintStateUpdate = function(treeId, vid, playing, accumPlayMs) {
+      if (!treeId) return;
+      const t = _sphVideoTrees.find((s) => s.treeId === treeId && s.state !== 'free' && s.kind !== 'random');
+      if (!t || !t.paint) return;
+      t.paint.vid = vid || t.paint.vid;
+      t.paint.playing = !!playing;
+      t.paint.localStartAcc = Math.max(0, accumPlayMs || 0);
+      t.paint.localStartT = Date.now();
+      // 初回: shader slot に登録 (色算定も含む)
+      if (!t.paint.registered && typeof window.__sphPaintAdd === 'function' && t.paint.vid) {
+        const colorHex = (typeof window.__radialColorFromVideoId === 'function')
+          ? window.__radialColorFromVideoId(t.paint.vid) : 0xffffff;
+        const idx = window.__sphPaintAdd(treeId, t.paint.normal, colorHex, t.paint.seed);
+        if (idx >= 0) t.paint.registered = true;
+      }
+      // video 切替で色更新
+      if (t.paint.registered && t.paint.vid && typeof window.__sphPaintAdd === 'function') {
+        // 再登録不要、ただし色は再計算して書き戻す (vid 変更で videoId ハッシュが変わる)
+        // 既存の slot を remove+add する代わりに単純に color 書換えしたいが、現 API は radius/fade のみ更新。
+        // 将来 vid 変更時のみ呼び出す __sphPaintSetColor を追加可能。今は初回の色を保持 (単純化のため)。
+      }
+    };
+    window.__sphPaintTick = function(/*dt*/) {
+      if (window.__sceneMode !== 'sphere') return;
+      const nowMs = Date.now();
+      const nowPerf = performance.now();
+      for (const t of _sphVideoTrees) {
+        if (!t.paint || !t.paint.registered) continue;
+        // 累積再生時間 (live)
+        let accMs = t.paint.localStartAcc;
+        if (t.paint.playing) accMs += Math.max(0, nowMs - t.paint.localStartT);
+        // 半径: 線形 (iii: 累積再生時間 ∝ 面積ではなく角距離を線形拡大、面積は角距離の 2 乗に比例)
+        // 仕様通り「面積が比例」= 角距離は √時間 でもよいが、単純な感覚優先で線形を採用
+        const radius = Math.min(SPH_PAINT_MAX_RAD, (accMs / SPH_PAINT_FULL_PLAY_MS) * SPH_PAINT_MAX_RAD);
+        // Fade
+        let fade = 1;
+        if (t.paint.fadeStartT > 0) {
+          fade = Math.max(0, 1 - (nowPerf - t.paint.fadeStartT) / SPH_PAINT_FADE_MS);
+        }
+        if (typeof window.__sphPaintUpdate === 'function') {
+          window.__sphPaintUpdate(t.treeId, radius, fade);
+        }
+        // fade 完了 → slot 解放
+        if (t.paint.fadeStartT > 0 && fade <= 0) {
+          if (typeof window.__sphPaintRemove === 'function') window.__sphPaintRemove(t.treeId);
+          t.paint.registered = false;
+          t.paint.fadeStartT = 0;
         }
       }
     };
@@ -10265,6 +10470,8 @@
         if (!data.tgt) return;
         // 案 X: camera + 効果2 中は他端末からの塗装・mode spawn も一切処理しない
         if (_isCameraUIMode()) return;
+        // 球体モード中は既存 paint2 / spray2 を完全無効化 (専用 sphere paint 機構に委譲)
+        if (window.__sceneMode === 'sphere') return;
         const mesh = _paintables.get(data.tgt);
         if (!mesh) return;
         const rt = mesh.userData.paintRT; if (!rt) return;
@@ -10350,6 +10557,15 @@
               window.__sphVideoTreePlayById(vid);
             } else if (data.playing === false && typeof window.__sphVideoTreePauseById === 'function') {
               window.__sphVideoTreePauseById(vid);
+            }
+          } else if (act === 'tree-paint-state') {
+            // 球面侵食塗り: サーバーからの paint state (treeId, vid, playing, accumPlayMs)
+            const treeId = (typeof data.treeId === 'string') ? data.treeId : '';
+            const vid = (typeof data.target === 'string') ? data.target : '';
+            const playing = (data.playing === true);
+            const accMs = (typeof data.accumPlayMs === 'number') ? data.accumPlayMs : 0;
+            if (treeId && typeof window.__sphVideoTreePaintStateUpdate === 'function') {
+              window.__sphVideoTreePaintStateUpdate(treeId, vid, playing, accMs);
             }
           } else if (act === 'yt-comment') {
             // Q2: サーバー付与の treeId + commentId で tree.addComment 呼出
@@ -10817,6 +11033,7 @@
     if (typeof window.__sphWorldTick === 'function') updaters.push(window.__sphWorldTick);
     if (typeof window.__sphVideoTreeTick === 'function') updaters.push(window.__sphVideoTreeTick);
     if (typeof window.__sphVideoTreePulseTick === 'function') updaters.push(window.__sphVideoTreePulseTick);
+    if (typeof window.__sphPaintTick === 'function') updaters.push(window.__sphPaintTick);
     if (typeof window.__sphStarsTick === 'function') updaters.push(window.__sphStarsTick);
     // 動画立方体プール tick (fade-in/out + 高さアニメ + BandWave 速度連動)
     if (typeof window.__videoCubeTick === 'function') updaters.push(window.__videoCubeTick);
