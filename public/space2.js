@@ -2964,11 +2964,11 @@
             '  if (i >= uPaintCount) break;\n' +
             '  vec3 c = uPaintCenter[i]; float r = uPaintRadius[i]; float fd = uPaintFade[i]; float sd = uPaintSeed[i];\n' +
             '  if (r <= 0.0 || fd <= 0.0) continue;\n' +
-            '  // 低周波 80% + 高周波 20% ノイズで r を変形\n' +
-            '  float nLow  = sphPaintNoise(_objN * 2.0 + vec3(sd, sd * 1.7, sd * 2.3));\n' +
-            '  float nHigh = sphPaintNoise(_objN * 8.0 + vec3(sd * 3.1, sd * 5.3, sd * 7.1));\n' +
+            '  // 低周波 80% + 高周波 20% ノイズで r を変形 (案 A: 固定周波数 40 / 160、振幅 ±35%)\n' +
+            '  float nLow  = sphPaintNoise(_objN * 40.0 + vec3(sd, sd * 1.7, sd * 2.3));\n' +
+            '  float nHigh = sphPaintNoise(_objN * 160.0 + vec3(sd * 3.1, sd * 5.3, sd * 7.1));\n' +
             '  float nMix = nLow * 0.8 + nHigh * 0.2;\n' +
-            '  float rEff = r * (0.75 + nMix * 0.5);\n' +
+            '  float rEff = r * (0.65 + nMix * 0.7);\n' +
             '  float ang = acos(clamp(dot(_objN, c), -1.0, 1.0));\n' +
             '  float m = 1.0 - smoothstep(rEff * 0.85, rEff, ang);\n' +
             '  float a = m * fd;\n' +
