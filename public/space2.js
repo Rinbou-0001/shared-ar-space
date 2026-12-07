@@ -3648,7 +3648,7 @@
     };
 
     // sphere world 系の object 名 prefix (非表示対象から除外)
-    const _sphOwnNames = new Set(['sph-world-root', 'sph-planet', 'sph-grid', 'sph-hemi', 'sph-sun']);
+    const _sphOwnNames = new Set(['sph-world-root', 'sph-planet', 'sph-grid', 'sph-hemi', 'sph-sun', 'wall-box-3m']);
     function _sphIsOwn(obj) {
       if (!obj || !obj.name) return false;
       if (_sphOwnNames.has(obj.name)) return true;
@@ -3703,6 +3703,9 @@
         _sphWorld.pivot.visible = true;
         for (const { group } of _sphWorld.buildings) group.visible = true;
         if (_sphWorld.stars) _sphWorld.stars.visible = true;    // Feature 3: 星空 ON
+        // wall-box: sphere 表面に配置 (北極、cube 底面が球面接地、中心 Y = R + 半辺)
+        _wallBox.position.set(0, _sphWorld.R + WALLBOX_HALF, 0);
+        _updateSnapWallFaces();
         // 球体モード初期視点: 北極 (0,1,0)、forward -Z、pitch 0
         _sphWorld.normal.set(0, 1, 0);
         _sphWorld.forward.set(0, 0, -1);
@@ -3737,6 +3740,9 @@
         _sphWorld.pivot.visible = false;
         for (const { group } of _sphWorld.buildings) group.visible = false;
         if (_sphWorld.stars) _sphWorld.stars.visible = false;    // Feature 3: 星空 OFF
+        // wall-box: 平面モードの初期位置に戻す
+        _wallBox.position.set(0, WALLBOX_HALF, 0);
+        _updateSnapWallFaces();
         // 平面モード初期視点: 入室時の SPAWN_POS + INIT_YAW
         try {
           camera.position.set(SPAWN_POS.x, SPAWN_POS.y, SPAWN_POS.z);
@@ -3789,6 +3795,11 @@
     window.__setSphRadius = function(v) {
       _sphWorld.R = Math.max(8, Math.min(80, +v || 10));
       _sphApplyRadius();
+      // sphere モード中は wall-box を新 R に合わせて追従
+      if (_sphWorld.active) {
+        _wallBox.position.set(0, _sphWorld.R + WALLBOX_HALF, 0);
+        _updateSnapWallFaces();
+      }
     };
     window.__setSphFov = function(v) {
       _sphWorld.fov = Math.max(50, Math.min(150, +v || 90));
@@ -4132,12 +4143,14 @@
     //   ・X ∈ [-1.5, +1.5]、Z ∈ [-1.5, +1.5]、Y ∈ [0, +3] (床面接地)
     //   ・透明 (無色、描画なし)、raycast 対象外 (選択・判定なし)、selectables 未登録
     //   ・マスターのみ: 1px マゼンタの edges 枠線を表示
+    const WALLBOX_SIZE = 2;              // 2m × 2m × 2m (立方体半辺 = 1)
+    const WALLBOX_HALF = WALLBOX_SIZE / 2;
     const _wallBox = new THREE.Mesh(
-      new THREE.BoxGeometry(3, 3, 3),
+      new THREE.BoxGeometry(WALLBOX_SIZE, WALLBOX_SIZE, WALLBOX_SIZE),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    _wallBox.position.set(0, 1.5, 0);   // 床から 3m の高さ、中心 Y=1.5
-    _wallBox.name = 'wall-box-3m';
+    _wallBox.position.set(0, WALLBOX_HALF, 0);   // 平面モード: 床から 2m、中心 Y=1
+    _wallBox.name = 'wall-box-3m';       // 名前は旧表記維持 (snapWallFaces 等の参照互換)
     _wallBox.raycast = () => {};         // raycast 対象から完全に除外 (選択・当たり判定なし)
     scene.add(_wallBox);
     // マスター専用 edges (1px マゼンタ)
@@ -4156,13 +4169,24 @@
     //   「映している方向の壁面中心」へスナップさせる。
     //   複数の壁面が camera forward 方向と内積 < 0 の場合、ランダム 1 面を選択 (キャッシュで安定化)
     const _snapWallFaces = [
-      { name: '+X', center: new THREE.Vector3(+1.5, 1.5, 0),  normal: new THREE.Vector3(+1, 0, 0) },
-      { name: '-X', center: new THREE.Vector3(-1.5, 1.5, 0),  normal: new THREE.Vector3(-1, 0, 0) },
-      { name: '+Z', center: new THREE.Vector3(0,  1.5, +1.5), normal: new THREE.Vector3(0, 0, +1) },
-      { name: '-Z', center: new THREE.Vector3(0,  1.5, -1.5), normal: new THREE.Vector3(0, 0, -1) },
-      { name: '+Y', center: new THREE.Vector3(0,  3.0, 0),    normal: new THREE.Vector3(0, +1, 0) },
-      { name: '-Y', center: new THREE.Vector3(0,  0.0, 0),    normal: new THREE.Vector3(0, -1, 0) },
+      { name: '+X', center: new THREE.Vector3(), normal: new THREE.Vector3(+1, 0, 0) },
+      { name: '-X', center: new THREE.Vector3(), normal: new THREE.Vector3(-1, 0, 0) },
+      { name: '+Z', center: new THREE.Vector3(), normal: new THREE.Vector3(0, 0, +1) },
+      { name: '-Z', center: new THREE.Vector3(), normal: new THREE.Vector3(0, 0, -1) },
+      { name: '+Y', center: new THREE.Vector3(), normal: new THREE.Vector3(0, +1, 0) },
+      { name: '-Y', center: new THREE.Vector3(), normal: new THREE.Vector3(0, -1, 0) },
     ];
+    // _wallBox の現在位置 + WALLBOX_HALF から snap 面中心を再計算 (sphere モード切替 / 半径変更時に呼ぶ)
+    function _updateSnapWallFaces() {
+      const p = _wallBox.position, h = WALLBOX_HALF;
+      _snapWallFaces[0].center.set(p.x + h, p.y, p.z);
+      _snapWallFaces[1].center.set(p.x - h, p.y, p.z);
+      _snapWallFaces[2].center.set(p.x, p.y, p.z + h);
+      _snapWallFaces[3].center.set(p.x, p.y, p.z - h);
+      _snapWallFaces[4].center.set(p.x, p.y + h, p.z);
+      _snapWallFaces[5].center.set(p.x, p.y - h, p.z);
+    }
+    _updateSnapWallFaces();   // 初期 (平面モード位置) で算定
     const _snapForwardTmp = new THREE.Vector3();
     const _snapLocalFwd   = new THREE.Vector3(0, 0, -1);
     function _snapTick() {
