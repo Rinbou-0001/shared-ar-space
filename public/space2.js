@@ -3529,9 +3529,10 @@
         // 累積再生時間 (live)
         let accMs = t.paint.localStartAcc;
         if (t.paint.playing) accMs += Math.max(0, nowMs - t.paint.localStartT);
-        // 半径: 線形 (iii: 累積再生時間 ∝ 面積ではなく角距離を線形拡大、面積は角距離の 2 乗に比例)
-        // 仕様通り「面積が比例」= 角距離は √時間 でもよいが、単純な感覚優先で線形を採用
-        const radius = Math.min(SPH_PAINT_MAX_RAD, (accMs / SPH_PAINT_FULL_PLAY_MS) * SPH_PAINT_MAX_RAD);
+        // 半径: 仕様 iii (累積再生時間 ∝ 面積) → 球面キャップ面積 ∝ θ² なので θ ∝ √time
+        //   10s: ~5.5° (R=10 で ~96cm), 30s: ~9.5° (~1.65m), 300s(5分): 30° (最大)
+        const tNorm = Math.min(1, Math.max(0, accMs / SPH_PAINT_FULL_PLAY_MS));
+        const radius = Math.sqrt(tNorm) * SPH_PAINT_MAX_RAD;
         // Fade
         let fade = 1;
         if (t.paint.fadeStartT > 0) {
