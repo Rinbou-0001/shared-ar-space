@@ -64,6 +64,13 @@
               : forced === 'master'   ? 'master'
               : (isMobile ? 'camera' : 'observer');
     log('role: ' + ROLE + ' (forced=' + forced + ', path=' + location.pathname + ')', 'ok');
+    // sphere off-axis 用: 2 画面構成 (II) のため URL ?face=+X / -X / +Z / -Z / +Y / -Y で特定面を割当
+    //   指定なし (= null) の場合は自動選択 (視線に最も近い面)
+    const FORCED_FACE = (() => {
+      const raw = (params.get('face') || '').trim();
+      return ['+X','-X','+Z','-Z','+Y','-Y'].indexOf(raw) >= 0 ? raw : null;
+    })();
+    if (FORCED_FACE) log('[sphere off-axis] forced face = ' + FORCED_FACE + ' (2-screen L mode)', 'ok');
 
     document.body.classList.toggle('is-camera',   ROLE === 'camera');
     document.body.classList.toggle('is-observer', ROLE === 'observer');
@@ -3763,6 +3770,20 @@
     function _sphWorldTick(dt) {
       if (!_sphWorld.active) return;
       const R = _sphWorld.R;
+      // sphere モード: viewerEye を動的算定 (normal × (R + 1.5) = 鑑賞者の仮想位置)
+      //   plane モードでは viewerEye は server/socket 経由の固定世界点、sphere では自動上書き
+      if (typeof viewerEye !== 'undefined') {
+        viewerEye.x = _sphWorld.normal.x * (R + 1.5);
+        viewerEye.y = _sphWorld.normal.y * (R + 1.5);
+        viewerEye.z = _sphWorld.normal.z * (R + 1.5);
+      }
+      // snap or off-axis が self 自身に ON → sphere の WASD/camera 制御を全停止
+      //   (snap が camera を支配するため)
+      const _sphSelf = (typeof myId !== 'undefined' && myId != null && typeof avatars !== 'undefined')
+        ? avatars.get(myId) : null;
+      const _sphSelfSnap = !!(_sphSelf && _sphSelf.customTags && _sphSelf.customTags.indexOf('snap') >= 0);
+      const _sphSelfOa = !!(typeof myDisplay !== 'undefined' && myDisplay.offaxis);
+      if (_sphSelfSnap || _sphSelfOa) return;
       // WASD 移動 — 球面接線上を quaternion 回転で移動
       const right = new THREE.Vector3().crossVectors(_sphWorld.forward, _sphWorld.normal).normalize();
       const move = new THREE.Vector3();
@@ -3808,6 +3829,25 @@
       if (_sphWorld.active) { camera.fov = _sphWorld.fov; camera.updateProjectionMatrix(); }
     };
     window.__setSphOverview = function(on) {
+      // 排他: overview ON → snap/offaxis を強制 OFF (sphere モード中のみ)
+      if (on && _sphWorld.active) {
+        if (typeof myDisplay !== 'undefined' && myDisplay.offaxis) {
+          myDisplay.offaxis = false;
+          if (typeof socket !== 'undefined' && socket && socket.connected) {
+            try { socket.emit('displayConfig', { offaxis: false }); } catch (_) {}
+          }
+          if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
+          if (typeof log === 'function') log('[sphOverview ON] offaxis → OFF (排他)', 'warn');
+        }
+        if (typeof myId !== 'undefined' && myId != null && typeof avatars !== 'undefined') {
+          const self = avatars.get(myId);
+          const hasSnap = !!(self && self.customTags && self.customTags.indexOf('snap') >= 0);
+          if (hasSnap && typeof socket !== 'undefined' && socket && socket.connected) {
+            try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: false }); } catch (_) {}
+            if (typeof log === 'function') log('[sphOverview ON] snap → OFF (排他)', 'warn');
+          }
+        }
+      }
       _sphWorld.mode = on ? 1 : 0;
     };
 
@@ -4194,6 +4234,31 @@
       }
     }
     _updateSnapWallFaces();   // 初期 (平面モード位置) で算定
+    // wall-box の world→local 変換ヘルパ (sphere モード / yaw 回転に対応)
+    const _wbInvQ = new THREE.Quaternion();
+    const _wbTmp  = new THREE.Vector3();
+    function _wallBoxContains(worldPos) {
+      _wbInvQ.copy(_wallBox.quaternion).invert();
+      _wbTmp.copy(worldPos).sub(_wallBox.position).applyQuaternion(_wbInvQ);
+      const h = WALLBOX_HALF + 1e-4;
+      return (Math.abs(_wbTmp.x) <= h && Math.abs(_wbTmp.y) <= h && Math.abs(_wbTmp.z) <= h);
+    }
+    function _wallBoxClamp(worldPosIn, worldPosOut) {
+      _wbInvQ.copy(_wallBox.quaternion).invert();
+      _wbTmp.copy(worldPosIn).sub(_wallBox.position).applyQuaternion(_wbInvQ);
+      const h = WALLBOX_HALF;
+      _wbTmp.x = Math.max(-h, Math.min(h, _wbTmp.x));
+      _wbTmp.y = Math.max(-h, Math.min(h, _wbTmp.y));
+      _wbTmp.z = Math.max(-h, Math.min(h, _wbTmp.z));
+      worldPosOut.copy(_wbTmp).applyQuaternion(_wallBox.quaternion).add(_wallBox.position);
+    }
+    // 指定 face 名の local normal を取得 (local 空間での軸 lock 用)
+    function _wallBoxPickedLocalNormal(faceName) {
+      for (let i = 0; i < _snapFaceLocals.length; i++) {
+        if (_snapFaceLocals[i].name === faceName) return _snapFaceLocals[i].localNormal;
+      }
+      return null;
+    }
     const _snapForwardTmp = new THREE.Vector3();
     const _snapLocalFwd   = new THREE.Vector3(0, 0, -1);
     function _snapTick() {
@@ -12026,7 +12091,13 @@
       syncObsOaBtn();
       _bind('obs-offaxis-toggle', 'click', () => {
         const wasOn = !!myDisplay.offaxis;
-        myDisplay.offaxis = !myDisplay.offaxis;
+        const nextOn = !wasOn;
+        // 排他: sphere モード + overview ON 時は off-axis を ON にできない
+        if (nextOn && typeof _sphWorld !== 'undefined' && _sphWorld.active && _sphWorld.mode === 1) {
+          log('[offaxis] 排他: sphere overview ON 中は off-axis 不可', 'warn');
+          return;
+        }
+        myDisplay.offaxis = nextOn;
         syncObsOaBtn();
         if (socket && socket.connected) {
           socket.emit('displayConfig', { offaxis: myDisplay.offaxis });
@@ -13440,8 +13511,8 @@
         const _self = avatars.get(myId);
         const _hasSnap = !!(_self && _self.customTags && _self.customTags.indexOf('snap') >= 0);
         if (_hasSnap) {
-          const _cx = camera.position.x, _cy = camera.position.y, _cz = camera.position.z;
-          const _inside = (_cx >= -1.5 && _cx <= 1.5 && _cy >= 0 && _cy <= 3 && _cz >= -1.5 && _cz <= 1.5);
+          // 動的 wall-box 内部判定 (sphere モード / yaw 回転に対応)
+          const _inside = _wallBoxContains(camera.position);
           if (_inside) {
             const _fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
             // 内側から壁を見ている場合: forward と外向き normal の内積 > 0
@@ -13458,14 +13529,20 @@
                   : _visible[Math.floor(Math.random() * _visible.length)];
                 _snapSelfCache = _picked;
               }
-              // 法線方向ロック
-              if (Math.abs(_picked.normal.x) > 0.5)      camera.position.x = _picked.center.x;
-              else if (Math.abs(_picked.normal.y) > 0.5) camera.position.y = _picked.center.y;
-              else if (Math.abs(_picked.normal.z) > 0.5) camera.position.z = _picked.center.z;
-              // 接線方向は壁面範囲内にクランプ
-              camera.position.x = Math.max(-1.5, Math.min(1.5, camera.position.x));
-              camera.position.y = Math.max(0,    Math.min(3,   camera.position.y));
-              camera.position.z = Math.max(-1.5, Math.min(1.5, camera.position.z));
+              // wall-box local 空間で face 法線軸を ±h に lock、他 2 軸を [-h, h] にクランプ
+              _wbInvQ.copy(_wallBox.quaternion).invert();
+              _wbTmp.copy(camera.position).sub(_wallBox.position).applyQuaternion(_wbInvQ);
+              const _ln = _wallBoxPickedLocalNormal(_picked.name);
+              const _h  = WALLBOX_HALF;
+              if (_ln) {
+                if (Math.abs(_ln.x) > 0.5)      _wbTmp.x = _ln.x * _h;
+                else if (Math.abs(_ln.y) > 0.5) _wbTmp.y = _ln.y * _h;
+                else if (Math.abs(_ln.z) > 0.5) _wbTmp.z = _ln.z * _h;
+              }
+              _wbTmp.x = Math.max(-_h, Math.min(_h, _wbTmp.x));
+              _wbTmp.y = Math.max(-_h, Math.min(_h, _wbTmp.y));
+              _wbTmp.z = Math.max(-_h, Math.min(_h, _wbTmp.z));
+              camera.position.copy(_wbTmp).applyQuaternion(_wallBox.quaternion).add(_wallBox.position);
               // 壁正対方向 (= 外向き normal 方向) を forward に
               const _lookTarget = new THREE.Vector3().copy(camera.position).addScaledVector(_picked.normal, 10);
               camera.lookAt(_lookTarget);
@@ -13536,18 +13613,50 @@
           _usedPlate = true;
         }
         // 面タグ snap は off-axis block の外 (上方) で済ませてあるため、ここでは何もしない
+        let _usedWallBoxFace = false;
         if (!_usedPlate) {
-          if (ROLE === 'camera') {
-            // スマホ: eye = 自分の位置、画面 = 視線 20cm 前方、画面姿勢 = camera 姿勢
-            _oaEye.copy(_oaSavePos);
-            _oaTmp.set(0, 0, -1).applyQuaternion(_oaSaveQuat);
-            _oaDispCenter.copy(_oaSavePos).addScaledVector(_oaTmp, CAM_WINDOW_DIST);
-            _oaDispQuat.copy(_oaSaveQuat);
-          } else {
-            // observer / master: eye = viewerEye (共通固定点)、画面 = アバター位置
-            _oaDispCenter.copy(_oaSavePos);
-            _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
-            _oaDispQuat.copy(_oaSaveQuat).multiply(_oaFlipQ);
+          // ===== sphere モード: wall-box の 1 面を display として使用 =====
+          //   FORCED_FACE 指定時はその面固定 (2 画面 L 字構成)、未指定なら視線最前面を自動選択
+          if (_sphWorld && _sphWorld.active && ROLE !== 'camera') {
+            let _pickedFace = null;
+            if (FORCED_FACE) {
+              for (let i = 0; i < _snapWallFaces.length; i++) {
+                if (_snapWallFaces[i].name === FORCED_FACE) { _pickedFace = _snapWallFaces[i]; break; }
+              }
+            } else {
+              // 視線最前面 = camera forward と face.normal の内積が最大 (= 最も正対) の face
+              const _fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(_oaSaveQuat);
+              let _best = -Infinity;
+              for (let i = 0; i < _snapWallFaces.length; i++) {
+                const f = _snapWallFaces[i];
+                const d = _fwd.dot(f.normal);
+                if (d > _best) { _best = d; _pickedFace = f; }
+              }
+            }
+            if (_pickedFace) {
+              _oaDispCenter.copy(_pickedFace.center);
+              // display quaternion: face の外向き法線を +Z にする向き (_oaFlipQ の中で反転扱い)
+              //   既存 observer 路線に合わせ setFromUnitVectors(+Z, face.normal)
+              _oaDispQuat.setFromUnitVectors(new THREE.Vector3(0, 0, 1), _pickedFace.normal);
+              _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
+              _plateW = WALLBOX_SIZE;
+              _plateH = WALLBOX_SIZE;
+              _usedWallBoxFace = true;
+            }
+          }
+          if (!_usedWallBoxFace) {
+            if (ROLE === 'camera') {
+              // スマホ: eye = 自分の位置、画面 = 視線 20cm 前方、画面姿勢 = camera 姿勢
+              _oaEye.copy(_oaSavePos);
+              _oaTmp.set(0, 0, -1).applyQuaternion(_oaSaveQuat);
+              _oaDispCenter.copy(_oaSavePos).addScaledVector(_oaTmp, CAM_WINDOW_DIST);
+              _oaDispQuat.copy(_oaSaveQuat);
+            } else {
+              // observer / master: eye = viewerEye (共通固定点)、画面 = アバター位置
+              _oaDispCenter.copy(_oaSavePos);
+              _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
+              _oaDispQuat.copy(_oaSaveQuat).multiply(_oaFlipQ);
+            }
           }
         }
         const ok = applyOffAxisProjection(
