@@ -171,14 +171,30 @@ const activeTrees = new Map();
 let treeIdCounter = 0;
 
 // 球体モード ランダム TreeVoxel (サーバー自動 spawn、/youtube 無関係)
-//   1 分毎に 2 本、3 分で fade-out、パレット色、branching 40-100 ランダム
+//   slot ベース個別タイマー: 各 slot が独立に 60〜90 秒 ランダム寿命、死後は次 tick で respawn
+//   (tick 粒度 10 秒により 0〜10 秒の自然な "ゼロの瞬間" が発生 = 揺らぎ)
+//   起動時は slot[0] 即時 / slot[1] 20〜40 秒遅延 で staggered 起動
 //   key: treeId、value: { fadeAt, nx, ny, nz, growth, branching, color }
 const randomTrees = new Map();
 let randomTreeCounter = 0;
-const RANDOM_TREE_LIFE_MS = 180000;   // 3 分
-const RANDOM_TREE_SPAWN_INTERVAL_MS = 60000;   // 1 分
+const RANDOM_TREE_LIFE_MIN_MS = 60000;    // 60 秒
+const RANDOM_TREE_LIFE_MAX_MS = 90000;    // 90 秒
+const RANDOM_TREE_TICK_MS = 10000;        // 保守 tick 10 秒粒度 (案 B)
+const RANDOM_TREE_SLOT_COUNT = 2;
+const RANDOM_TREE_STAGGER_MIN_MS = 20000; // 2 本目の初期 stagger 20〜40 秒
+const RANDOM_TREE_STAGGER_MAX_MS = 40000;
 const RANDOM_TREE_PALETTE = [0x22d3ee, 0xf472b6, 0xa78bfa, 0xfacc15, 0x4ade80,
                              0xf97316, 0x60a5fa, 0xef4444, 0xec4899, 0x14b8a6];
+// slot = { treeId: string|null, nextSpawnAt: number(ms) }
+const randomTreeSlots = [];
+(function _initRandomTreeSlots() {
+  const now = Date.now();
+  for (let i = 0; i < RANDOM_TREE_SLOT_COUNT; i++) {
+    const stagger = (i === 0) ? 0
+      : RANDOM_TREE_STAGGER_MIN_MS + Math.random() * (RANDOM_TREE_STAGGER_MAX_MS - RANDOM_TREE_STAGGER_MIN_MS);
+    randomTreeSlots.push({ treeId: null, nextSpawnAt: now + stagger });
+  }
+})();
 
 // 球面上の normal (unit vec) を視線方向にランダム回転: θ ∈ [20°, 40°] + Δ ∈ ±20°
 //   (Three.js なし、Rodrigues 回転公式)
@@ -416,12 +432,15 @@ io.on('connection', (socket) => {
     if (typeof pose.c === 'string' && pose.c.length > 0 && pose.c.length < 16) u.color = pose.c;
     u.hasPose = true;
 
-    // 案 C: この接続が最初に hasPose=true になった瞬間に random tree が 0 本なら即 kick
-    //   (起動直後の即時 spawn 時に候補ゼロで skip された場合の救済)
-    if (wasFirst && randomTrees.size === 0 &&
-        (u.role === 'master' || u.role === 'observer' || u.role === 'camera')) {
-      console.log('[random-tree-kick] triggered by first-pose socket=' + socket.id + ' role=' + u.role);
-      spawnRandomTreesTick();
+    // 案 C: この接続が最初に hasPose=true になった瞬間、spawn 可能な空 slot があれば即 kick
+    //   (起動直後の即時 spawn が候補ゼロで skip された場合の救済)
+    if (wasFirst && (u.role === 'master' || u.role === 'observer' || u.role === 'camera')) {
+      const nowMs = Date.now();
+      const hasReadyEmpty = randomTreeSlots.some(s => s.treeId === null && nowMs >= s.nextSpawnAt);
+      if (hasReadyEmpty) {
+        console.log('[random-tree-kick] triggered by first-pose socket=' + socket.id + ' role=' + u.role);
+        randomTreeMaintenanceTick();
+      }
     }
 
     // 入室時に 1 度だけ entryTag を割り当てる (#1, #2, ...)
@@ -1216,24 +1235,12 @@ function getLanIPs() {
   return ips;
 }
 
-// ===== ランダム TreeVoxel 自動 spawn ループ =====
-//   1 分毎に 2 本、各 3 分で fade-out
-//   パレット色 + branching 40-100 ランダム
-//   space2 クライアントが 1 人でも接続中 (pose 送信済) ならランダム 1 人の視線前方に spawn
-function spawnRandomTreesTick() {
-  console.log('[random-tree-tick] running');
-  // 解釈 X: 既存 random tree を全て fade-out してから新規 2 本を spawn (置き換えセマンティクス)
-  if (randomTrees.size > 0) {
-    const now = Date.now();
-    for (const [treeId] of randomTrees) {
-      io.emit('siteAction', {
-        clientId: 'server', site: 'server', action: 'tree-fade-out',
-        t: now, treeId,
-      });
-      console.log('[rnd-tree] replace fade-out id=' + treeId);
-    }
-    randomTrees.clear();
-  }
+// ===== ランダム TreeVoxel 自動 spawn ループ (slot ベース個別タイマー) =====
+//   各 slot が独立に 60〜90 秒ランダム寿命 → 死亡後は次 tick で respawn
+//   (10 秒粒度により自然な 0〜10 秒のゼロ瞬間が発生 = 揺らぎ)
+//   起動時: slot[0] は即 spawn、slot[1] は 20〜40 秒遅延して初期 spawn
+//   クライアント不在時は spawn skip して次 tick で再試行
+function _spawnOneRandomTreeForSlot(slot) {
   const candidates = [];
   for (const [, u] of users) {
     if (!u || !u.hasPose) continue;
@@ -1243,51 +1250,66 @@ function spawnRandomTreesTick() {
     candidates.push(u);
   }
   if (candidates.length === 0) {
-    console.log('[rnd-tree] tick skip: no space2 clients with pose');
-    return;
+    console.log('[rnd-tree] spawn skip (slot=' + randomTreeSlots.indexOf(slot) + '): no space2 clients with pose');
+    return false;
   }
-  for (let k = 0; k < 2; k++) {
-    const u = candidates[Math.floor(Math.random() * candidates.length)];
-    const rot = rotateSpawnNormal(
-      u.x, u.y, u.z,
-      u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1
-    );
-    randomTreeCounter++;
-    const treeId = 'rnd-' + randomTreeCounter + '-' + Date.now().toString(36);
-    const color = RANDOM_TREE_PALETTE[Math.floor(Math.random() * RANDOM_TREE_PALETTE.length)];
-    const branching = 40 + Math.floor(Math.random() * 61);   // Q8=c: 40-100
-    const fadeAt = Date.now() + RANDOM_TREE_LIFE_MS;
-    randomTrees.set(treeId, {
-      fadeAt, nx: rot.nx, ny: rot.ny, nz: rot.nz,
-      growth: 150, branching, color,
-    });
-    console.log('[random-tree-emit] treeId=' + treeId);
-    io.emit('siteAction', {
-      clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
-      t: Date.now(), treeId,
-      nx: rot.nx, ny: rot.ny, nz: rot.nz,
-      growth: 150, branching, color, kind: 'random',
-    });
-    console.log('[rnd-tree] spawn id=' + treeId + ' color=#' + color.toString(16).padStart(6, '0') + ' branching=' + branching);
-  }
+  const u = candidates[Math.floor(Math.random() * candidates.length)];
+  const rot = rotateSpawnNormal(
+    u.x, u.y, u.z,
+    u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1
+  );
+  randomTreeCounter++;
+  const treeId = 'rnd-' + randomTreeCounter + '-' + Date.now().toString(36);
+  const color = RANDOM_TREE_PALETTE[Math.floor(Math.random() * RANDOM_TREE_PALETTE.length)];
+  const branching = 40 + Math.floor(Math.random() * 61);   // 40-100
+  const lifespan = RANDOM_TREE_LIFE_MIN_MS + Math.random() * (RANDOM_TREE_LIFE_MAX_MS - RANDOM_TREE_LIFE_MIN_MS);
+  const fadeAt = Date.now() + lifespan;
+  randomTrees.set(treeId, {
+    fadeAt, nx: rot.nx, ny: rot.ny, nz: rot.nz,
+    growth: 150, branching, color,
+  });
+  slot.treeId = treeId;
+  console.log('[random-tree-emit] treeId=' + treeId);
+  io.emit('siteAction', {
+    clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
+    t: Date.now(), treeId,
+    nx: rot.nx, ny: rot.ny, nz: rot.nz,
+    growth: 150, branching, color, kind: 'random',
+  });
+  console.log('[rnd-tree] spawn id=' + treeId + ' slot=' + randomTreeSlots.indexOf(slot) +
+              ' color=#' + color.toString(16).padStart(6, '0') +
+              ' branching=' + branching + ' lifespan=' + Math.round(lifespan/1000) + 's');
+  return true;
 }
-function checkRandomTreeExpiry() {
+
+function randomTreeMaintenanceTick() {
+  console.log('[random-tree-tick] running');
   const now = Date.now();
-  for (const [treeId, entry] of randomTrees.entries()) {
-    if (entry.fadeAt <= now) {
-      randomTrees.delete(treeId);
+  // Step 1: 期限切れ slot を fade-out (slot は空にする、nextSpawnAt は now のまま → 次 Step で即再生成候補)
+  //         死亡と再生成の間に最低 1 tick (10 秒) 自然な間隔が生まれる揺らぎを保つため、ここでは spawn しない
+  for (const slot of randomTreeSlots) {
+    if (slot.treeId === null) continue;
+    const entry = randomTrees.get(slot.treeId);
+    if (!entry || entry.fadeAt <= now) {
       io.emit('siteAction', {
         clientId: 'server', site: 'server', action: 'tree-fade-out',
-        t: now, treeId,
+        t: now, treeId: slot.treeId,
       });
-      console.log('[rnd-tree] fade-out id=' + treeId);
+      console.log('[rnd-tree] fade-out id=' + slot.treeId + ' slot=' + randomTreeSlots.indexOf(slot));
+      randomTrees.delete(slot.treeId);
+      slot.treeId = null;
+      slot.nextSpawnAt = now + RANDOM_TREE_TICK_MS;   // 最低 1 tick 分の "ゼロ瞬間" を保証
+    }
+  }
+  // Step 2: 空 slot で nextSpawnAt 到達済なら spawn (startup stagger 含む)
+  for (const slot of randomTreeSlots) {
+    if (slot.treeId === null && now >= slot.nextSpawnAt) {
+      _spawnOneRandomTreeForSlot(slot);
     }
   }
 }
-spawnRandomTreesTick();                                             // 起動直後に 1 回即実行 (60 秒待ち回避)
-setInterval(spawnRandomTreesTick, RANDOM_TREE_SPAWN_INTERVAL_MS);   // 1 分毎に置き換え spawn
-// 解釈 X: TTL ベースの expired 回収は不要 (置き換えセマンティクスにより次回 tick で一括除去)
-// setInterval(checkRandomTreeExpiry, 10000);
+randomTreeMaintenanceTick();                                  // 起動直後に 1 回 (slot[0] 即時 / slot[1] は stagger 残り)
+setInterval(randomTreeMaintenanceTick, RANDOM_TREE_TICK_MS);  // 10 秒粒度で保守
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => {
