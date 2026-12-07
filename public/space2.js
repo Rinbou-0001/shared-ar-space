@@ -3770,12 +3770,15 @@
     function _sphWorldTick(dt) {
       if (!_sphWorld.active) return;
       const R = _sphWorld.R;
-      // sphere モード: viewerEye を動的算定 (normal × (R + 1.5) = 鑑賞者の仮想位置)
-      //   plane モードでは viewerEye は server/socket 経由の固定世界点、sphere では自動上書き
-      if (typeof viewerEye !== 'undefined') {
-        viewerEye.x = _sphWorld.normal.x * (R + 1.5);
-        viewerEye.y = _sphWorld.normal.y * (R + 1.5);
-        viewerEye.z = _sphWorld.normal.z * (R + 1.5);
+      // sphere モード: viewerEye = wall-box 中心 (案 X)
+      //   以前は normal × (R+1.5) (camera.position と同値) だったため、
+      //   off-axis の eye と disp が重なり dist=0 で FAIL していた。
+      //   wall-box 中心に固定すると camera.position (face 平面) と常に 1m 以上離れ、
+      //   くの字 2 面構成でも両 display と等距離に置かれる。
+      if (typeof viewerEye !== 'undefined' && typeof _wallBox !== 'undefined') {
+        viewerEye.x = _wallBox.position.x;
+        viewerEye.y = _wallBox.position.y;
+        viewerEye.z = _wallBox.position.z;
       }
       // snap or off-axis が self 自身に ON → sphere の WASD/camera 制御を全停止
       //   (snap が camera を支配するため)
