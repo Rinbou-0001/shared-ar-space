@@ -177,14 +177,18 @@ let treeIdCounter = 0;
 //   key: treeId、value: { fadeAt, nx, ny, nz, growth, branching, color }
 const randomTrees = new Map();
 let randomTreeCounter = 0;
-const RANDOM_TREE_LIFE_MIN_MS = 60000;    // 60 秒
-const RANDOM_TREE_LIFE_MAX_MS = 90000;    // 90 秒
+const RANDOM_TREE_LIFE_MIN_MS = 30000;    // 30 秒
+const RANDOM_TREE_LIFE_MAX_MS = 60000;    // 60 秒
 const RANDOM_TREE_TICK_MS = 1000;         // 保守 tick 1 秒粒度 (案 イ: slot 同期回避)
-const RANDOM_TREE_DEATH_GAP_MIN_MS = 2000;  // 案 ア: 死後ギャップ 2〜8 秒ランダム
-const RANDOM_TREE_DEATH_GAP_MAX_MS = 8000;
+const RANDOM_TREE_DEATH_GAP_MIN_MS = 1000;  // 案 ア: 死後ギャップ 1〜4 秒ランダム
+const RANDOM_TREE_DEATH_GAP_MAX_MS = 4000;
 const RANDOM_TREE_SLOT_COUNT = 2;
 const RANDOM_TREE_STAGGER_MIN_MS = 20000; // 2 本目の初期 stagger 20〜40 秒
 const RANDOM_TREE_STAGGER_MAX_MS = 40000;
+// 初回 spawn 基準時刻がサーバー起動時にずれてしまうと、client が遅れて接続した際に
+// slot[1] の stagger が既に消費済みとなり同時 spawn してしまう。
+// 最初に 1 本でも実 spawn 成功した時点で残り空 slot の stagger を仕切り直す。
+let randomTreeInitialStaggerLocked = false;
 const RANDOM_TREE_PALETTE = [0x22d3ee, 0xf472b6, 0xa78bfa, 0xfacc15, 0x4ade80,
                              0xf97316, 0x60a5fa, 0xef4444, 0xec4899, 0x14b8a6];
 // slot = { treeId: string|null, nextSpawnAt: number(ms) }
@@ -1288,6 +1292,19 @@ function _spawnOneRandomTreeForSlot(slot) {
   console.log('[rnd-tree] spawn id=' + treeId + ' slot=' + randomTreeSlots.indexOf(slot) +
               ' color=#' + color.toString(16).padStart(6, '0') +
               ' branching=' + branching + ' lifespan=' + Math.round(lifespan/1000) + 's');
+  // 初回 spawn 時に残り空 slot の stagger を仕切り直す (起動時の時刻ずれ対策)
+  if (!randomTreeInitialStaggerLocked) {
+    randomTreeInitialStaggerLocked = true;
+    const nowRel = Date.now();
+    for (const other of randomTreeSlots) {
+      if (other === slot || other.treeId !== null) continue;
+      const stagger = RANDOM_TREE_STAGGER_MIN_MS +
+                      Math.random() * (RANDOM_TREE_STAGGER_MAX_MS - RANDOM_TREE_STAGGER_MIN_MS);
+      other.nextSpawnAt = nowRel + stagger;
+      console.log('[rnd-tree] stagger re-lock slot=' + randomTreeSlots.indexOf(other) +
+                  ' nextSpawnAt=+' + Math.round(stagger/1000) + 's');
+    }
+  }
   return true;
 }
 
