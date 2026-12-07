@@ -2637,6 +2637,55 @@
       };
     }
 
+    // ===== VerticalPop (inline 移植、Claude参照/vertical-pop/VerticalPop.js) =====
+    //   Y 軸のみ 3 次オーバーシュート ease で縦方向に伸び上がる spawn アニメ
+    //   duration=900ms / overshoot=2.6 既定、底 (bounds.min.y) を 0 に補正
+    function _verticalPopEase(t, overshoot) {
+      overshoot = (typeof overshoot === 'number') ? overshoot : 2.6;
+      t = Math.max(0, Math.min(1, t));
+      return 1 + (overshoot + 1) * Math.pow(t - 1, 3) + overshoot * Math.pow(t - 1, 2);
+    }
+    function _createVerticalPop(THREE, object, opts) {
+      opts = opts || {};
+      const duration = (typeof opts.duration === 'number' && opts.duration > 0) ? opts.duration : 900;
+      const overshoot = (typeof opts.overshoot === 'number' && opts.overshoot >= 0) ? opts.overshoot : 2.6;
+      if (object.parent) throw new Error('VerticalPop: pass an unparented object.');
+      const group = new THREE.Group();
+      group.add(object);
+      object.updateWorldMatrix(true, true);
+      object.traverse((o) => { if (o.isInstancedMesh && typeof o.computeBoundingBox === 'function') o.computeBoundingBox(); });
+      const bounds = new THREE.Box3().setFromObject(object);
+      if (!bounds.isEmpty()) {
+        object.position.y -= bounds.min.y;
+      }
+      let start = null;
+      function seek(t) {
+        t = Math.max(0, Math.min(1, t));
+        const ey = Math.max(0.00001, _verticalPopEase(t, overshoot));
+        group.scale.set(1, ey, 1);
+        group.visible = t > 0;
+      }
+      function play(now) {
+        start = (typeof now === 'number') ? now : performance.now();
+        seek(0);
+      }
+      function update(now) {
+        if (start === null) return false;
+        const n = (typeof now === 'number') ? now : performance.now();
+        const t = Math.max(0, Math.min(1, (n - start) / duration));
+        seek(t);
+        if (t === 1) start = null;
+        return start !== null;
+      }
+      function reset() { start = null; seek(0); }
+      function finish() { start = null; seek(1); }
+      reset();
+      return {
+        group, play, update, reset, finish,
+        get playing() { return start !== null; },
+      };
+    }
+
     // ===== TreeVoxel (inline 移植、Claude参照/TreeVoxel.js) =====
     //   export を外し、createTree をローカル関数として埋込
     //   Procedural voxel tree: InstancedMesh で枝 + 葉を描画 (1 本 = 2 drawcall)
@@ -2986,10 +3035,14 @@
       for (let i = 0; i < SPH_VT_POOL_SIZE; i++) {
         // 動的 tree は wave を attach して pulse アニメ対応
         const tree = _createTree(THREE, { growth: 150, branching: 15, wave: {} });
-        const g = tree.group;
+        // VerticalPop wrap: fade-in を VerticalPop の Y-axis overshoot に置換
+        //   tree.group 本体に SPH_VT_SCALE を適用 → wrap group (= pop.group) 側の scale は (1,1,1) 基準
+        //   fade-out は wrap group に uniform scale で適用 (従来通り 1→0)
+        tree.group.scale.setScalar(SPH_VT_SCALE);
+        const pop = _createVerticalPop(THREE, tree.group, { duration: 900, overshoot: 2.6 });
+        const g = pop.group;
         g.name = 'sph-video-tree-' + i;
         g.visible = false;
-        g.scale.setScalar(0);
         scene.add(g);
         // Feature 4: tree 下部の ripple (半径 3m、球面投影モード = 輪が球面に沿って広がる)
         //   sphereR を渡すと vertex shader が球面上に射影 + fragment で連続輪 (グリッド解除)
@@ -3003,8 +3056,8 @@
         ripple.mesh.visible = false;
         scene.add(ripple.mesh);
         _sphVideoTrees.push({
-          handle: tree, group: g, ripple: ripple,
-          state: 'free',        // 'free' | 'fade-in' | 'active' | 'fade-out'
+          handle: tree, group: g, pop: pop, ripple: ripple,
+          state: 'free',        // 'free' | 'fade-in' (= popping) | 'active' | 'fade-out'
           birthT: 0, fadeStartT: 0, curScale: 0,
           kind: 'yt',           // 'yt' | 'random'
           videoId: null, treeId: null,
@@ -3052,11 +3105,14 @@
       slot.group.position.copy(n).multiplyScalar(R);
       slot.group.quaternion.setFromUnitVectors(up, n);
       slot.group.visible = true;
-      slot.group.scale.setScalar(0);
-      slot.state = 'fade-in';
+      // VerticalPop: Y 軸 overshoot ease で spawn (XYZ 均等 scale は 1,1,1 を保ち、pop が scale.y を駆動)
+      if (slot.pop && slot.pop.play) {
+        try { slot.pop.play(performance.now()); } catch (_) {}
+      }
+      slot.state = 'fade-in';   // = pop playing phase
       slot.birthT = performance.now() / 1000;
       slot.fadeStartT = slot.birthT;
-      slot.curScale = 0;
+      slot.curScale = 1;        // wrap group の均等 scale は 1 固定 (fade-out で 1→0)
       slot.treeId = treeId;
       slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
       slot.kind = (data.kind === 'random') ? 'random' : 'yt';
@@ -3281,18 +3337,19 @@
       const now = performance.now() / 1000;
       for (const t of _sphVideoTrees) {
         if (t.state === 'fade-in') {
-          const p = Math.min(1, (now - t.fadeStartT) / SPH_VT_FADE_IN_SEC);
-          t.curScale = SPH_VT_SCALE * p;
-          t.group.scale.setScalar(t.curScale);
-          if (p >= 1) t.state = 'active';
+          // VerticalPop の Y 軸 overshoot を駆動 (XYZ 均等 scale は 1 のまま維持)
+          const stillPlaying = (t.pop && t.pop.update) ? t.pop.update(performance.now()) : false;
+          if (!stillPlaying) t.state = 'active';
         } else if (t.state === 'fade-out') {
           const p = Math.min(1, (now - t.fadeStartT) / SPH_VT_FADE_OUT_SEC);
-          t.curScale = SPH_VT_SCALE * (1 - p);
+          t.curScale = 1 - p;   // wrap group に対する uniform scale (final size は tree.group 側で保持)
           t.group.scale.setScalar(Math.max(0, t.curScale));
           if (p >= 1) {
             t.state = 'free';
             t.group.visible = false;
             t.group.scale.setScalar(0);
+            // 次回 spawn に向けて pop を reset (visible=false + scale.y=0 状態に戻す)
+            if (t.pop && t.pop.reset) { try { t.pop.reset(); } catch (_) {} }
             // Feature 4: ripple も非表示
             if (t.ripple && t.ripple.mesh) t.ripple.mesh.visible = false;
             // Pulse も停止
