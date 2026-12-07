@@ -13677,13 +13677,18 @@
               } else {
                 _oaDispCenter.copy(_pickedFace.center);
               }
-              // face.normal + world +Y (face が水平なら world +Z) から orthonormal basis を構築
-              const _upRef = (Math.abs(_pickedFace.normal.y) > 0.9)
+              // face.normal を **viewer 側へ反転** (= wall-box 内向き) してから basis 構築
+              //   wall-box 中心に viewer がいる構成では face 外向き法線は viewer と反対側を向くため、
+              //   display plane を viewer と正対させるには内向き法線を使う必要がある。
+              //   これで くの字 L 字配置で display 右軸が物理 L の右方向に一致し、
+              //   2 画面の corner edge が連続した孤を描く。
+              const _normalInward = _pickedFace.normal.clone().negate();
+              const _upRef = (Math.abs(_normalInward.y) > 0.9)
                 ? new THREE.Vector3(0, 0, -1)
                 : new THREE.Vector3(0, 1, 0);
-              const _rightTmp = new THREE.Vector3().crossVectors(_upRef, _pickedFace.normal).normalize();
-              const _upTmp    = new THREE.Vector3().crossVectors(_pickedFace.normal, _rightTmp).normalize();
-              const _basisMat = new THREE.Matrix4().makeBasis(_rightTmp, _upTmp, _pickedFace.normal.clone());
+              const _rightTmp = new THREE.Vector3().crossVectors(_upRef, _normalInward).normalize();
+              const _upTmp    = new THREE.Vector3().crossVectors(_normalInward, _rightTmp).normalize();
+              const _basisMat = new THREE.Matrix4().makeBasis(_rightTmp, _upTmp, _normalInward);
               _oaDispQuat.setFromRotationMatrix(_basisMat);
               _oaEye.set(viewerEye.x, viewerEye.y, viewerEye.z);
               _plateW = WALLBOX_SIZE;
