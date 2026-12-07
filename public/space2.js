@@ -3703,8 +3703,9 @@
         _sphWorld.pivot.visible = true;
         for (const { group } of _sphWorld.buildings) group.visible = true;
         if (_sphWorld.stars) _sphWorld.stars.visible = true;    // Feature 3: 星空 ON
-        // wall-box: sphere 表面に配置 (北極、cube 底面が球面接地、中心 Y = R + 半辺)
+        // wall-box: sphere 表面に配置 (北極、cube 底面が球面接地、中心 Y = R + 半辺) + Yaw 45°
         _wallBox.position.set(0, _sphWorld.R + WALLBOX_HALF, 0);
+        _wallBox.quaternion.setFromEuler(new THREE.Euler(0, Math.PI / 4, 0, 'YXZ'));
         _updateSnapWallFaces();
         // 球体モード初期視点: 北極 (0,1,0)、forward -Z、pitch 0
         _sphWorld.normal.set(0, 1, 0);
@@ -3740,8 +3741,9 @@
         _sphWorld.pivot.visible = false;
         for (const { group } of _sphWorld.buildings) group.visible = false;
         if (_sphWorld.stars) _sphWorld.stars.visible = false;    // Feature 3: 星空 OFF
-        // wall-box: 平面モードの初期位置に戻す
+        // wall-box: 平面モードの初期位置 + 回転 (yaw=0) に戻す
         _wallBox.position.set(0, WALLBOX_HALF, 0);
+        _wallBox.quaternion.identity();
         _updateSnapWallFaces();
         // 平面モード初期視点: 入室時の SPAWN_POS + INIT_YAW
         try {
@@ -4168,23 +4170,28 @@
     //   avatar が snap タグを持つ時、視錐台 base の位置 (= grp.position) を
     //   「映している方向の壁面中心」へスナップさせる。
     //   複数の壁面が camera forward 方向と内積 < 0 の場合、ランダム 1 面を選択 (キャッシュで安定化)
-    const _snapWallFaces = [
-      { name: '+X', center: new THREE.Vector3(), normal: new THREE.Vector3(+1, 0, 0) },
-      { name: '-X', center: new THREE.Vector3(), normal: new THREE.Vector3(-1, 0, 0) },
-      { name: '+Z', center: new THREE.Vector3(), normal: new THREE.Vector3(0, 0, +1) },
-      { name: '-Z', center: new THREE.Vector3(), normal: new THREE.Vector3(0, 0, -1) },
-      { name: '+Y', center: new THREE.Vector3(), normal: new THREE.Vector3(0, +1, 0) },
-      { name: '-Y', center: new THREE.Vector3(), normal: new THREE.Vector3(0, -1, 0) },
+    // 各面の local 空間での中心オフセット + 法線 (wall-box ローカル座標系基準)
+    //   _wallBox.quaternion / position を適用して world 値を算出するので yaw 回転にも追従する
+    const _snapFaceLocals = [
+      { name: '+X', localOffset: new THREE.Vector3(+1, 0, 0), localNormal: new THREE.Vector3(+1, 0, 0) },
+      { name: '-X', localOffset: new THREE.Vector3(-1, 0, 0), localNormal: new THREE.Vector3(-1, 0, 0) },
+      { name: '+Z', localOffset: new THREE.Vector3(0, 0, +1), localNormal: new THREE.Vector3(0, 0, +1) },
+      { name: '-Z', localOffset: new THREE.Vector3(0, 0, -1), localNormal: new THREE.Vector3(0, 0, -1) },
+      { name: '+Y', localOffset: new THREE.Vector3(0, +1, 0), localNormal: new THREE.Vector3(0, +1, 0) },
+      { name: '-Y', localOffset: new THREE.Vector3(0, -1, 0), localNormal: new THREE.Vector3(0, -1, 0) },
     ];
-    // _wallBox の現在位置 + WALLBOX_HALF から snap 面中心を再計算 (sphere モード切替 / 半径変更時に呼ぶ)
+    const _snapWallFaces = _snapFaceLocals.map((l) => ({
+      name: l.name, center: new THREE.Vector3(), normal: new THREE.Vector3(),
+    }));
+    // _wallBox の位置 + 回転 + WALLBOX_HALF から snap 面中心と法線を再計算
+    //   (平面/球体モード切替 / 半径変更 / 回転変更時に呼ぶ)
     function _updateSnapWallFaces() {
-      const p = _wallBox.position, h = WALLBOX_HALF;
-      _snapWallFaces[0].center.set(p.x + h, p.y, p.z);
-      _snapWallFaces[1].center.set(p.x - h, p.y, p.z);
-      _snapWallFaces[2].center.set(p.x, p.y, p.z + h);
-      _snapWallFaces[3].center.set(p.x, p.y, p.z - h);
-      _snapWallFaces[4].center.set(p.x, p.y + h, p.z);
-      _snapWallFaces[5].center.set(p.x, p.y - h, p.z);
+      const h = WALLBOX_HALF;
+      for (let i = 0; i < _snapFaceLocals.length; i++) {
+        const l = _snapFaceLocals[i], f = _snapWallFaces[i];
+        f.center.copy(l.localOffset).multiplyScalar(h).applyQuaternion(_wallBox.quaternion).add(_wallBox.position);
+        f.normal.copy(l.localNormal).applyQuaternion(_wallBox.quaternion);
+      }
     }
     _updateSnapWallFaces();   // 初期 (平面モード位置) で算定
     const _snapForwardTmp = new THREE.Vector3();
