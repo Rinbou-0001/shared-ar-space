@@ -211,6 +211,12 @@
         <label>分岐度 (%)</label>
         <input id="style-sph-branching" type="range" min="0" max="100" value="55" style="width:100%;">
         <span id="style-sph-branching-val" style="font-family:monospace; color:var(--muted);">55</span>
+        <label>塗り円 共通色 (全球面塗りを上書き)</label>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <input id="style-sph-paint-color" type="color" value="#ef4444" style="width:48px; height:32px; border:1px solid var(--border); background:none; padding:0; cursor:pointer;">
+          <span id="style-sph-paint-color-val" style="font-family:monospace; color:var(--muted); flex:1;">既定 (videoId ハッシュ色)</span>
+          <button id="style-sph-paint-color-reset" type="button" style="padding:4px 10px; background:var(--panel); color:var(--fg); border:1px solid var(--border); border-radius:3px; cursor:pointer;">リセット</button>
+        </div>
       </div>
     </details>
     <details style="border:1px solid var(--border); border-radius:4px; padding:8px 12px;">

@@ -2917,6 +2917,8 @@
         uPaintRadius: { value: new Float32Array(SPH_PAINT_MAX) },
         uPaintFade:   { value: new Float32Array(SPH_PAINT_MAX) },
         uPaintSeed:   { value: new Float32Array(SPH_PAINT_MAX) },
+        uPaintOverrideEnabled: { value: 0 },                 // 0=既定色 / 1=全塗り共通色上書き
+        uPaintOverrideColor:   { value: new THREE.Vector3() },
       };
       planetMat.userData.sphPaintUniforms = sphPaintUniforms;
       planetMat.onBeforeCompile = (shader) => {
@@ -2926,6 +2928,8 @@
         shader.uniforms.uPaintRadius = sphPaintUniforms.uPaintRadius;
         shader.uniforms.uPaintFade   = sphPaintUniforms.uPaintFade;
         shader.uniforms.uPaintSeed   = sphPaintUniforms.uPaintSeed;
+        shader.uniforms.uPaintOverrideEnabled = sphPaintUniforms.uPaintOverrideEnabled;
+        shader.uniforms.uPaintOverrideColor   = sphPaintUniforms.uPaintOverrideColor;
         shader.vertexShader = 'varying vec3 vObjNormal_paint;\n' + shader.vertexShader
           .replace('#include <begin_vertex>',
             '#include <begin_vertex>\nvObjNormal_paint = normalize(normal);');
@@ -2937,6 +2941,8 @@
           'uniform float uPaintRadius[' + SPH_PAINT_MAX + '];\n' +
           'uniform float uPaintFade[' + SPH_PAINT_MAX + '];\n' +
           'uniform float uPaintSeed[' + SPH_PAINT_MAX + '];\n' +
+          'uniform int uPaintOverrideEnabled;\n' +
+          'uniform vec3 uPaintOverrideColor;\n' +
           'float sphPaintHash(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }\n' +
           'float sphPaintNoise(vec3 p){\n' +
           '  vec3 i = floor(p); vec3 f = fract(p);\n' +
@@ -2970,9 +2976,10 @@
             '  float nMix = nLow * 0.8 + nHigh * 0.2;\n' +
             '  float rEff = r * (0.65 + nMix * 0.7);\n' +
             '  float ang = acos(clamp(dot(_objN, c), -1.0, 1.0));\n' +
-            '  float m = 1.0 - smoothstep(rEff * 0.85, rEff, ang);\n' +
+            '  float m = 1.0 - smoothstep(rEff * 0.95, rEff, ang);\n' +   // ソフトエッジ 5%
             '  float a = m * fd;\n' +
-            '  _paintRGB += uPaintColor[i] * a;\n' +
+            '  vec3 colUsed = (uPaintOverrideEnabled == 1) ? uPaintOverrideColor : uPaintColor[i];\n' +
+            '  _paintRGB += colUsed * a;\n' +
             '  _paintA += a;\n' +
             '}\n' +
             'if (_paintA > 0.0) {\n' +
@@ -3019,6 +3026,19 @@
         sphPaintUniforms.uPaintRadius.value[idx] = radiusRad;
         sphPaintUniforms.uPaintFade.value[idx] = fadeMul;
         return true;
+      };
+      // STYLE: 球面侵食塗りの共通色上書き (null = 既定 videoId ハッシュ色 / 数値 hex = 全塗り統一色)
+      window.__setSphPaintColorOverride = function(colorHexOrNull) {
+        if (colorHexOrNull === null || colorHexOrNull === undefined) {
+          sphPaintUniforms.uPaintOverrideEnabled.value = 0;
+          return;
+        }
+        const hex = Math.max(0, Math.min(0xffffff, Math.floor(colorHexOrNull)));
+        const r = ((hex >> 16) & 0xff) / 255;
+        const g = ((hex >>  8) & 0xff) / 255;
+        const b = (hex & 0xff) / 255;
+        sphPaintUniforms.uPaintOverrideColor.value.set(r, g, b);
+        sphPaintUniforms.uPaintOverrideEnabled.value = 1;
       };
       window.__sphPaintRemove = function(key) {
         const idx = _sphPaintSlots.get(key);
@@ -10674,6 +10694,11 @@
         }
         if (typeof data.sphBranching === 'number' && typeof window.__setSphBranching === 'function') {
           window.__setSphBranching(data.sphBranching);
+        }
+        // 球面侵食塗り: 共通色上書き (null = リセット、数値 hex = 統一色)
+        if ((data.sphPaintColorOverride === null || typeof data.sphPaintColorOverride === 'number') &&
+            typeof window.__setSphPaintColorOverride === 'function') {
+          window.__setSphPaintColorOverride(data.sphPaintColorOverride);
         }
       });
 

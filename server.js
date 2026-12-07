@@ -277,7 +277,8 @@ const styleConfig = {
   sphFov: 90,             // 球体ワールド カメラ FOV (50..150°)
   sphOverview: false,     // 球体ワールド Overview モード (true=俯瞰 / false=主観)
   sphGrowth: 100,         // TreeVoxel 成長度 (0..200、100%基準)
-  sphBranching: 55        // TreeVoxel 分岐度 (0..100)
+  sphBranching: 55,       // TreeVoxel 分岐度 (0..100)
+  sphPaintColorOverride: null,  // 球面侵食塗りの共通色上書き (null = 既定 videoId ハッシュ色、整数 hex = 全塗り統一色)
 };
 
 io.on('connection', (socket) => {
@@ -1027,6 +1028,12 @@ io.on('connection', (socket) => {
     if (typeof data.sphOverview === 'boolean') styleConfig.sphOverview = data.sphOverview;
     if (typeof data.sphGrowth === 'number')    styleConfig.sphGrowth    = Math.max(0, Math.min(200, data.sphGrowth));
     if (typeof data.sphBranching === 'number') styleConfig.sphBranching = Math.max(0, Math.min(100, data.sphBranching));
+    // 球面侵食塗り: 共通色上書き (null でリセット、整数 hex で全塗り統一)
+    if (data.sphPaintColorOverride === null) {
+      styleConfig.sphPaintColorOverride = null;
+    } else if (typeof data.sphPaintColorOverride === 'number' && isFinite(data.sphPaintColorOverride)) {
+      styleConfig.sphPaintColorOverride = Math.max(0, Math.min(0xffffff, Math.floor(data.sphPaintColorOverride)));
+    }
     io.emit('styleConfig', styleConfig);
   });
 

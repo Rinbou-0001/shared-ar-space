@@ -945,7 +945,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 100, sphBranching: 55 };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 100, sphBranching: 55, sphPaintColorOverride: null };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);
@@ -1016,6 +1016,26 @@
         sendCfg();
       });
     }
+    // 球面侵食塗り: 共通色上書き (HTML color picker + リセットボタン)
+    const sphPCEl = document.getElementById('style-sph-paint-color');
+    const sphPCVal = document.getElementById('style-sph-paint-color-val');
+    const sphPCReset = document.getElementById('style-sph-paint-color-reset');
+    if (sphPCEl) {
+      sphPCEl.addEventListener('input', () => {
+        const hex = parseInt(sphPCEl.value.replace('#', ''), 16);
+        if (!isFinite(hex)) return;
+        cfg.sphPaintColorOverride = hex;
+        if (sphPCVal) sphPCVal.textContent = sphPCEl.value.toUpperCase();
+        sendCfg();
+      });
+    }
+    if (sphPCReset) {
+      sphPCReset.addEventListener('click', () => {
+        cfg.sphPaintColorOverride = null;
+        if (sphPCVal) sphPCVal.textContent = '既定 (videoId ハッシュ色)';
+        sendCfg();
+      });
+    }
     // サーバーから styleConfig 受信 → UI を同期
     if (window.__i360Socket) {
       window.__i360Socket.on('styleConfig', (data) => {
@@ -1055,6 +1075,16 @@
           cfg.sphBranching = data.sphBranching;
           if (sphBEl) sphBEl.value = String(data.sphBranching);
           if (sphBVal) sphBVal.textContent = String(data.sphBranching);
+        }
+        if ('sphPaintColorOverride' in data) {
+          cfg.sphPaintColorOverride = data.sphPaintColorOverride;
+          if (data.sphPaintColorOverride === null || data.sphPaintColorOverride === undefined) {
+            if (sphPCVal) sphPCVal.textContent = '既定 (videoId ハッシュ色)';
+          } else if (typeof data.sphPaintColorOverride === 'number') {
+            const hex = '#' + data.sphPaintColorOverride.toString(16).padStart(6, '0').toUpperCase();
+            if (sphPCEl) sphPCEl.value = hex;
+            if (sphPCVal) sphPCVal.textContent = hex;
+          }
         }
       });
     }
