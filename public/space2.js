@@ -3856,24 +3856,83 @@
       if (_sphWorld.active) { camera.fov = _sphWorld.fov; camera.updateProjectionMatrix(); }
     };
     window.__setSphOverview = function(on) {
-      // 排他: overview ON → snap/offaxis を強制 OFF (sphere モード中のみ)
+      // 排他: overview ON → snap/offaxis/forcedSnapFace を強制 OFF (sphere モード中のみ)
+      //   突入前の state を _sphWorld.priorSnapState に保存し、OFF 時に一括復元する (案 A)
+      //   復元対象: snap タグ ON/OFF, offaxis ON/OFF, window.__forcedSnapFace, camera.position/quaternion
+      //   overview 中に /snap パネル等から面変更が入っても、OFF 時には突入前の face に戻す (優先 ①)
       if (on && _sphWorld.active) {
-        if (typeof myDisplay !== 'undefined' && myDisplay.offaxis) {
+        // ===== ON: state をキャプチャして一時 OFF 化 =====
+        const _self = (typeof myId !== 'undefined' && myId != null && typeof avatars !== 'undefined')
+          ? avatars.get(myId) : null;
+        const _hadSnap = !!(_self && _self.customTags && _self.customTags.indexOf('snap') >= 0);
+        const _hadOffaxis = !!(typeof myDisplay !== 'undefined' && myDisplay.offaxis);
+        const _hadForcedFace = window.__forcedSnapFace || null;
+        _sphWorld.priorSnapState = {
+          snap: _hadSnap,
+          offaxis: _hadOffaxis,
+          forcedFace: _hadForcedFace,
+          pos: (typeof camera !== 'undefined') ? camera.position.clone() : null,
+          quat: (typeof camera !== 'undefined') ? camera.quaternion.clone() : null,
+        };
+        if (_hadOffaxis) {
           myDisplay.offaxis = false;
           if (typeof socket !== 'undefined' && socket && socket.connected) {
             try { socket.emit('displayConfig', { offaxis: false }); } catch (_) {}
           }
           if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
-          if (typeof log === 'function') log('[sphOverview ON] offaxis → OFF (排他)', 'warn');
+          if (typeof log === 'function') log('[sphOverview ON] offaxis → OFF (退避)', 'warn');
         }
-        if (typeof myId !== 'undefined' && myId != null && typeof avatars !== 'undefined') {
-          const self = avatars.get(myId);
-          const hasSnap = !!(self && self.customTags && self.customTags.indexOf('snap') >= 0);
-          if (hasSnap && typeof socket !== 'undefined' && socket && socket.connected) {
-            try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: false }); } catch (_) {}
-            if (typeof log === 'function') log('[sphOverview ON] snap → OFF (排他)', 'warn');
+        if (_hadSnap && typeof socket !== 'undefined' && socket && socket.connected) {
+          try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: false }); } catch (_) {}
+          if (typeof log === 'function') log('[sphOverview ON] snap → OFF (退避)', 'warn');
+        }
+        // __forcedSnapFace は overview 中には参照されないが、snap が OFF されたタイミングで
+        //   snap↔A/F 連動により既に null 化される。従って priorSnapState に保存済みの値から復元する。
+      } else if (!on && _sphWorld.active) {
+        // ===== OFF: 保存した state を一括復元 =====
+        const ps = _sphWorld.priorSnapState;
+        if (ps) {
+          // 1. offaxis
+          if (ps.offaxis && typeof myDisplay !== 'undefined' && !myDisplay.offaxis) {
+            myDisplay.offaxis = true;
+            if (typeof socket !== 'undefined' && socket && socket.connected) {
+              try { socket.emit('displayConfig', { offaxis: true }); } catch (_) {}
+            }
+            if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
+            if (typeof log === 'function') log('[sphOverview OFF] offaxis 復元 → ON', 'ok');
+          }
+          // 2. snap タグ
+          if (ps.snap && typeof myId !== 'undefined' && myId != null) {
+            if (typeof socket !== 'undefined' && socket && socket.connected) {
+              try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: true }); } catch (_) {}
+            }
+            if (typeof log === 'function') log('[sphOverview OFF] snap タグ 復元 → ON', 'ok');
+          }
+          // 3. __forcedSnapFace (優先 ①: 突入前 face で overview 中の外部変更を上書き)
+          if (ps.forcedFace) {
+            window.__forcedSnapFace = ps.forcedFace;
+            if (typeof window.__syncObsSnapFaceButtons === 'function') {
+              try { window.__syncObsSnapFaceButtons(); } catch (_) {}
+            }
+            // self-snap cache を強制 face にリセット
+            try {
+              if (typeof _snapWallFaces !== 'undefined') {
+                const _f = _snapWallFaces.find((f) => f.name === ps.forcedFace);
+                if (_f && typeof _snapSelfCache !== 'undefined') _snapSelfCache = _f;
+              }
+            } catch (_) {}
+            if (typeof log === 'function') log('[sphOverview OFF] A/F 強制面 復元 → ' + ps.forcedFace, 'ok');
+          }
+          // 4. camera 位置/向き復元 (overview 直前の視点に戻す)
+          if (ps.pos && ps.quat && typeof camera !== 'undefined') {
+            try {
+              camera.position.copy(ps.pos);
+              camera.quaternion.copy(ps.quat);
+              if (typeof window.__obsResync === 'function') window.__obsResync();
+            } catch (_) {}
           }
         }
+        _sphWorld.priorSnapState = null;
       }
       _sphWorld.mode = on ? 1 : 0;
     };
