@@ -3855,13 +3855,27 @@
       _sphWorld.fov = Math.max(50, Math.min(150, +v || 90));
       if (_sphWorld.active) { camera.fov = _sphWorld.fov; camera.updateProjectionMatrix(); }
     };
+    // overview ↔ snap 遷移: 固定 600ms アニメーション
+    //   方針:
+    //     ・ON:  snap タグ/offaxis は即時には触らず、snapSuspended=true + mode=1 で blend 開始
+    //            → 600ms 後に avatarTag(snap=false) + displayConfig(offaxis=false) をサーバへ emit
+    //     ・OFF: mode=0 で blend 開始 (snap は既に OFF されている)
+    //            → 600ms 後に avatarTag(snap=true) + displayConfig(offaxis=true) + __forcedSnapFace 復元
+    //              + snapSuspended=false (以降 self-snap が face 中心へロック)
+    //   連打対策 (仕様 3=②): pendingOverviewTimer が走っている間は新規トグルを無視
+    const _SPH_OVERVIEW_ANIM_MS = 600;
     window.__setSphOverview = function(on) {
-      // 排他: overview ON → snap/offaxis/forcedSnapFace を強制 OFF (sphere モード中のみ)
-      //   突入前の state を _sphWorld.priorSnapState に保存し、OFF 時に一括復元する (案 A)
-      //   復元対象: snap タグ ON/OFF, offaxis ON/OFF, window.__forcedSnapFace, camera.position/quaternion
-      //   overview 中に /snap パネル等から面変更が入っても、OFF 時には突入前の face に戻す (優先 ①)
-      if (on && _sphWorld.active) {
-        // ===== ON: state をキャプチャして一時 OFF 化 =====
+      if (!_sphWorld.active) { _sphWorld.mode = on ? 1 : 0; return; }
+      // 連打対策: アニメ進行中は無視
+      if (_sphWorld.pendingOverviewTimer) {
+        if (typeof log === 'function') log('[sphOverview] アニメ進行中のためトグル無視', 'warn');
+        return;
+      }
+      const targetMode = on ? 1 : 0;
+      if (_sphWorld.mode === targetMode) return;  // 既に目的モード
+
+      if (on) {
+        // ===== ON: state をキャプチャ → 即座に snapSuspended=true で描画ロック解除 → 600ms 後にサーバ state 反映 =====
         const _self = (typeof myId !== 'undefined' && myId != null && typeof avatars !== 'undefined')
           ? avatars.get(myId) : null;
         const _hadSnap = !!(_self && _self.customTags && _self.customTags.indexOf('snap') >= 0);
@@ -3871,70 +3885,66 @@
           snap: _hadSnap,
           offaxis: _hadOffaxis,
           forcedFace: _hadForcedFace,
-          pos: (typeof camera !== 'undefined') ? camera.position.clone() : null,
-          quat: (typeof camera !== 'undefined') ? camera.quaternion.clone() : null,
         };
-        if (_hadOffaxis) {
-          myDisplay.offaxis = false;
-          if (typeof socket !== 'undefined' && socket && socket.connected) {
-            try { socket.emit('displayConfig', { offaxis: false }); } catch (_) {}
-          }
-          if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
-          if (typeof log === 'function') log('[sphOverview ON] offaxis → OFF (退避)', 'warn');
-        }
-        if (_hadSnap && typeof socket !== 'undefined' && socket && socket.connected) {
-          try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: false }); } catch (_) {}
-          if (typeof log === 'function') log('[sphOverview ON] snap → OFF (退避)', 'warn');
-        }
-        // __forcedSnapFace は overview 中には参照されないが、snap が OFF されたタイミングで
-        //   snap↔A/F 連動により既に null 化される。従って priorSnapState に保存済みの値から復元する。
-      } else if (!on && _sphWorld.active) {
-        // ===== OFF: 保存した state を一括復元 =====
-        const ps = _sphWorld.priorSnapState;
-        if (ps) {
-          // 1. offaxis
-          if (ps.offaxis && typeof myDisplay !== 'undefined' && !myDisplay.offaxis) {
-            myDisplay.offaxis = true;
+        _sphWorld.snapSuspended = true;   // self-snap / off-axis をローカルで一時停止
+        _sphWorld.mode = 1;               // blend 0→1 開始 (camera が overview へ移動)
+        if (typeof log === 'function') log('[sphOverview ON] アニメ開始 (600ms)', 'ok');
+        _sphWorld.pendingOverviewTimer = setTimeout(() => {
+          _sphWorld.pendingOverviewTimer = null;
+          // 600ms 後: サーバ state を実状態に追従 (他クライアントへ snap/offaxis OFF を通知)
+          if (_hadOffaxis && typeof myDisplay !== 'undefined') {
+            myDisplay.offaxis = false;
             if (typeof socket !== 'undefined' && socket && socket.connected) {
-              try { socket.emit('displayConfig', { offaxis: true }); } catch (_) {}
+              try { socket.emit('displayConfig', { offaxis: false }); } catch (_) {}
             }
             if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
-            if (typeof log === 'function') log('[sphOverview OFF] offaxis 復元 → ON', 'ok');
           }
-          // 2. snap タグ
-          if (ps.snap && typeof myId !== 'undefined' && myId != null) {
-            if (typeof socket !== 'undefined' && socket && socket.connected) {
+          if (_hadSnap && typeof myId !== 'undefined' && myId != null
+              && typeof socket !== 'undefined' && socket && socket.connected) {
+            try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: false }); } catch (_) {}
+          }
+          if (typeof log === 'function') log('[sphOverview ON] アニメ完了 (snap/offaxis OFF emit)', 'ok');
+        }, _SPH_OVERVIEW_ANIM_MS);
+      } else {
+        // ===== OFF: mode=0 で blend 1→0 開始 → 600ms 後に snap タグ/offaxis/forcedFace を一括復元 =====
+        _sphWorld.mode = 0;  // blend 反転開始
+        if (typeof log === 'function') log('[sphOverview OFF] アニメ開始 (600ms)', 'ok');
+        const ps = _sphWorld.priorSnapState;
+        _sphWorld.pendingOverviewTimer = setTimeout(() => {
+          _sphWorld.pendingOverviewTimer = null;
+          if (ps) {
+            // 1. offaxis 復元
+            if (ps.offaxis && typeof myDisplay !== 'undefined' && !myDisplay.offaxis) {
+              myDisplay.offaxis = true;
+              if (typeof socket !== 'undefined' && socket && socket.connected) {
+                try { socket.emit('displayConfig', { offaxis: true }); } catch (_) {}
+              }
+              if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
+            }
+            // 2. snap タグ復元
+            if (ps.snap && typeof myId !== 'undefined' && myId != null
+                && typeof socket !== 'undefined' && socket && socket.connected) {
               try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: true }); } catch (_) {}
             }
-            if (typeof log === 'function') log('[sphOverview OFF] snap タグ 復元 → ON', 'ok');
-          }
-          // 3. __forcedSnapFace (優先 ①: 突入前 face で overview 中の外部変更を上書き)
-          if (ps.forcedFace) {
-            window.__forcedSnapFace = ps.forcedFace;
-            if (typeof window.__syncObsSnapFaceButtons === 'function') {
-              try { window.__syncObsSnapFaceButtons(); } catch (_) {}
-            }
-            // self-snap cache を強制 face にリセット
-            try {
-              if (typeof _snapWallFaces !== 'undefined') {
-                const _f = _snapWallFaces.find((f) => f.name === ps.forcedFace);
-                if (_f && typeof _snapSelfCache !== 'undefined') _snapSelfCache = _f;
+            // 3. __forcedSnapFace 復元 (優先 ①) + self-snap cache を強制 face にセット
+            if (ps.forcedFace) {
+              window.__forcedSnapFace = ps.forcedFace;
+              if (typeof window.__syncObsSnapFaceButtons === 'function') {
+                try { window.__syncObsSnapFaceButtons(); } catch (_) {}
               }
-            } catch (_) {}
-            if (typeof log === 'function') log('[sphOverview OFF] A/F 強制面 復元 → ' + ps.forcedFace, 'ok');
+              try {
+                if (typeof _snapWallFaces !== 'undefined') {
+                  const _f = _snapWallFaces.find((f) => f.name === ps.forcedFace);
+                  if (_f && typeof _snapSelfCache !== 'undefined') _snapSelfCache = _f;
+                }
+              } catch (_) {}
+            }
           }
-          // 4. camera 位置/向き復元 (overview 直前の視点に戻す)
-          if (ps.pos && ps.quat && typeof camera !== 'undefined') {
-            try {
-              camera.position.copy(ps.pos);
-              camera.quaternion.copy(ps.quat);
-              if (typeof window.__obsResync === 'function') window.__obsResync();
-            } catch (_) {}
-          }
-        }
-        _sphWorld.priorSnapState = null;
+          _sphWorld.priorSnapState = null;
+          _sphWorld.snapSuspended = false;  // self-snap レンダ再開 → camera が face 中心へロック
+          if (typeof log === 'function') log('[sphOverview OFF] アニメ完了 (snap/offaxis/forcedFace 復元)', 'ok');
+        }, _SPH_OVERVIEW_ANIM_MS);
       }
-      _sphWorld.mode = on ? 1 : 0;
     };
 
     // 入力ハンドラ (効果18 ON 時のみ処理)
@@ -13735,7 +13745,9 @@
       if (myId != null) {
         const _self = avatars.get(myId);
         const _hasSnap = !!(_self && _self.customTags && _self.customTags.indexOf('snap') >= 0);
-        if (_hasSnap) {
+        // overview 遷移中は self-snap をローカルで一時停止 (blend アニメーションを優先)
+        const _snapSuspended = !!(typeof _sphWorld !== 'undefined' && _sphWorld && _sphWorld.snapSuspended);
+        if (_hasSnap && !_snapSuspended) {
           // 動的 wall-box 内部判定 (sphere モード / yaw 回転に対応)
           const _inside = _wallBoxContains(camera.position);
           if (_inside) {
@@ -13836,7 +13848,9 @@
         camera.position.copy(apexPos);
         camera.lookAt(fCenter);
       }
-      const _useOffAxis = (_plateGrpForDisplay != null) || myDisplay.offaxis;
+      // overview 遷移中は off-axis 投影も一時停止 (blend アニメーションを優先)
+      const _oaSuspended = !!(typeof _sphWorld !== 'undefined' && _sphWorld && _sphWorld.snapSuspended);
+      const _useOffAxis = !_oaSuspended && ((_plateGrpForDisplay != null) || myDisplay.offaxis);
       if (_useOffAxis) {
         // ユーザー由来の姿勢を退避
         _oaSavePos.copy(camera.position);
