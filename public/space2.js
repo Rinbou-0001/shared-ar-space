@@ -3793,6 +3793,31 @@
     // 球面移動 + カメラ姿勢更新 (毎フレーム)
     function _sphWorldTick(dt) {
       if (!_sphWorld.active) return;
+      // ===== カスタム補間アニメーション (overview ↔ snap 遷移) =====
+      //   __setSphOverview() が fromPos/fromQuat → toPos/toQuat を事前セットする。
+      //   始点/終点は呼び出し側が「現在カメラ姿勢 → 目的姿勢」で構築する責任を持つため、
+      //   normal など内部 state は __setSphOverview で即時復元済み (= to 側計算と整合)。
+      //   補間中は snap/offaxis 判定による early-return より手前で実行し、
+      //   既存 blend ロジックは完全スキップする (customAnim.t が 0 のときも適用)。
+      if (_sphWorld.customAnim) {
+        const ca = _sphWorld.customAnim;
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const raw = Math.max(0, Math.min(1, (now - ca.startT) / ca.duration));
+        // easeInOutCubic
+        const t = raw < 0.5
+          ? 4 * raw * raw * raw
+          : 1 - Math.pow(-2 * raw + 2, 3) / 2;
+        camera.position.lerpVectors(ca.fromPos, ca.toPos, t);
+        camera.quaternion.slerpQuaternions(ca.fromQuat, ca.toQuat, t);
+        if (ca.fromUp && ca.toUp) {
+          camera.up.copy(ca.fromUp).lerp(ca.toUp, t).normalize();
+        }
+        if (raw >= 1) {
+          _sphWorld.customAnim = null;
+          _sphWorld.blend = _sphWorld.mode;   // blend 値を mode に同期 (以後の既存ロジック整合)
+        }
+        return;
+      }
       const R = _sphWorld.R;
       // sphere モード: viewerEye = wall-box 中心 (案 X)
       //   以前は normal × (R+1.5) (camera.position と同値) だったため、
@@ -3855,15 +3880,29 @@
       _sphWorld.fov = Math.max(50, Math.min(150, +v || 90));
       if (_sphWorld.active) { camera.fov = _sphWorld.fov; camera.updateProjectionMatrix(); }
     };
-    // overview ↔ snap 遷移: 固定 600ms アニメーション
-    //   方針:
-    //     ・ON:  snap タグ/offaxis は即時には触らず、snapSuspended=true + mode=1 で blend 開始
-    //            → 600ms 後に avatarTag(snap=false) + displayConfig(offaxis=false) をサーバへ emit
-    //     ・OFF: mode=0 で blend 開始 (snap は既に OFF されている)
-    //            → 600ms 後に avatarTag(snap=true) + displayConfig(offaxis=true) + __forcedSnapFace 復元
-    //              + snapSuspended=false (以降 self-snap が face 中心へロック)
+    // overview ↔ snap 遷移: カスタム補間アニメーション (600ms, easeInOutCubic)
+    //   方針 (ON/OFF 共通):
+    //     ・現在カメラ姿勢を fromPos/fromQuat として捕捉 (アニメ始点)
+    //     ・目的姿勢 (toPos/toQuat) を計算して customAnim にセット
+    //     ・_sphWorldTick が毎フレーム fromX→toX の easeInOutCubic 補間を camera に適用
+    //     ・アニメ完了 (t>=1) で snap タグ/offaxis 等のサーバ state を切替
+    //     ・OFF では normal/forward/pitch を「アニメ開始時」に即時復元し、to 側計算と整合させる
     //   連打対策 (仕様 3=②): pendingOverviewTimer が走っている間は新規トグルを無視
     const _SPH_OVERVIEW_ANIM_MS = 600;
+    // dir 計算ヘルパ: forward*cos(pitch) + normal*sin(pitch)
+    function _sphDir(normal, forward, pitch) {
+      return forward.clone().multiplyScalar(Math.cos(pitch))
+        .addScaledVector(normal, Math.sin(pitch));
+    }
+    // lookAt quaternion を headless に計算 (dummy Object3D 利用)
+    const _sphDummy = new THREE.Object3D();
+    function _sphComputeLookQuat(eye, target, up) {
+      _sphDummy.position.copy(eye);
+      _sphDummy.up.copy(up);
+      _sphDummy.lookAt(target);
+      _sphDummy.updateMatrixWorld(true);
+      return _sphDummy.quaternion.clone();
+    }
     window.__setSphOverview = function(on) {
       if (!_sphWorld.active) { _sphWorld.mode = on ? 1 : 0; return; }
       // 連打対策: アニメ進行中は無視
@@ -3873,9 +3912,12 @@
       }
       const targetMode = on ? 1 : 0;
       if (_sphWorld.mode === targetMode) return;  // 既に目的モード
+      const R = _sphWorld.R;
+      const nowT = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
 
       if (on) {
-        // ===== ON: state をキャプチャ → 即座に snapSuspended=true で描画ロック解除 → 600ms 後にサーバ state 反映 =====
+        // ===== ON: snap → overview =====
+        // state キャプチャ (球面姿勢 + snap/offaxis/forcedFace)
         const _self = (typeof myId !== 'undefined' && myId != null && typeof avatars !== 'undefined')
           ? avatars.get(myId) : null;
         const _hadSnap = !!(_self && _self.customTags && _self.customTags.indexOf('snap') >= 0);
@@ -3885,17 +3927,28 @@
           snap: _hadSnap,
           offaxis: _hadOffaxis,
           forcedFace: _hadForcedFace,
-          // 球面姿勢 (overview 中の WASD/drag で変化するため突入前の値を保持)
           normal:  _sphWorld.normal.clone(),
           forward: _sphWorld.forward.clone(),
           pitch:   _sphWorld.pitch,
         };
-        _sphWorld.snapSuspended = true;   // self-snap / off-axis をローカルで一時停止
-        _sphWorld.mode = 1;               // blend 0→1 開始 (camera が overview へ移動)
-        if (typeof log === 'function') log('[sphOverview ON] アニメ開始 (600ms)', 'ok');
+        // from: 現在カメラ姿勢 (snap 位置 = face 中心 + face.normal 方向)
+        const fromPos  = camera.position.clone();
+        const fromQuat = camera.quaternion.clone();
+        const fromUp   = camera.up.clone();
+        // to: overview 姿勢 (_sphWorldTick の blend=1 時の計算式)
+        const toPos = _sphWorld.normal.clone().multiplyScalar(R * 2.8 + 8)
+          .addScaledVector(_sphWorld.forward, -R * 1.4);
+        const toUp  = _sphWorld.normal.clone().lerp(_sphWorld.forward, 0.8).normalize();
+        const toQuat = _sphComputeLookQuat(toPos, new THREE.Vector3(0, 0, 0), toUp);
+        _sphWorld.customAnim = {
+          startT: nowT, duration: _SPH_OVERVIEW_ANIM_MS,
+          fromPos, fromQuat, fromUp, toPos, toQuat, toUp,
+        };
+        _sphWorld.snapSuspended = true;
+        _sphWorld.mode = 1;
+        if (typeof log === 'function') log('[sphOverview ON] customAnim 開始 (600ms)', 'ok');
         _sphWorld.pendingOverviewTimer = setTimeout(() => {
           _sphWorld.pendingOverviewTimer = null;
-          // 600ms 後: サーバ state を実状態に追従 (他クライアントへ snap/offaxis OFF を通知)
           if (_hadOffaxis && typeof myDisplay !== 'undefined') {
             myDisplay.offaxis = false;
             if (typeof socket !== 'undefined' && socket && socket.connected) {
@@ -3910,19 +3963,37 @@
           if (typeof log === 'function') log('[sphOverview ON] アニメ完了 (snap/offaxis OFF emit)', 'ok');
         }, _SPH_OVERVIEW_ANIM_MS);
       } else {
-        // ===== OFF: mode=0 で blend 1→0 開始 → 600ms 後に snap タグ/offaxis/forcedFace を一括復元 =====
-        _sphWorld.mode = 0;  // blend 反転開始
-        if (typeof log === 'function') log('[sphOverview OFF] アニメ開始 (600ms)', 'ok');
+        // ===== OFF: overview → snap =====
+        // from: 現在カメラ姿勢 (overview 中の実姿勢)
+        const fromPos  = camera.position.clone();
+        const fromQuat = camera.quaternion.clone();
+        const fromUp   = camera.up.clone();
+        // 球面姿勢を即時復元 (以降 to 側計算と _sphWorldTick 内部 state の整合を保つ)
         const ps = _sphWorld.priorSnapState;
+        if (ps) {
+          if (ps.normal)  _sphWorld.normal.copy(ps.normal);
+          if (ps.forward) _sphWorld.forward.copy(ps.forward);
+          if (typeof ps.pitch === 'number') _sphWorld.pitch = ps.pitch;
+        }
+        // to: 復元 normal から snap 直前の eye/dir を計算 → self-snap がさらに face 中心へロック
+        const useNormal  = (ps && ps.normal)  ? ps.normal  : _sphWorld.normal;
+        const useForward = (ps && ps.forward) ? ps.forward : _sphWorld.forward;
+        const usePitch   = (ps && typeof ps.pitch === 'number') ? ps.pitch : _sphWorld.pitch;
+        const toPos = useNormal.clone().multiplyScalar(R + 1.5);
+        const toUp  = useNormal.clone();
+        const toDir = _sphDir(useNormal, useForward, usePitch);
+        const toTarget = toPos.clone().addScaledVector(toDir, 10);
+        const toQuat = _sphComputeLookQuat(toPos, toTarget, toUp);
+        _sphWorld.customAnim = {
+          startT: nowT, duration: _SPH_OVERVIEW_ANIM_MS,
+          fromPos, fromQuat, fromUp, toPos, toQuat, toUp,
+        };
+        _sphWorld.mode = 0;
+        if (typeof log === 'function') log('[sphOverview OFF] customAnim 開始 (600ms)', 'ok');
         _sphWorld.pendingOverviewTimer = setTimeout(() => {
           _sphWorld.pendingOverviewTimer = null;
           if (ps) {
-            // 0. 球面姿勢 (normal/forward/pitch) 復元 — self-snap 再開前に実行
-            //    _sphWorldTick が計算する eye が wall-box 内に戻ることを保証する
-            if (ps.normal)  _sphWorld.normal.copy(ps.normal);
-            if (ps.forward) _sphWorld.forward.copy(ps.forward);
-            if (typeof ps.pitch === 'number') _sphWorld.pitch = ps.pitch;
-            // 1. offaxis 復元
+            // offaxis 復元
             if (ps.offaxis && typeof myDisplay !== 'undefined' && !myDisplay.offaxis) {
               myDisplay.offaxis = true;
               if (typeof socket !== 'undefined' && socket && socket.connected) {
@@ -3930,9 +4001,7 @@
               }
               if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
             }
-            // 2. snap タグ復元 — ローカル即時反映 + サーバ broadcast
-            //    ネットワーク往復を待たず、avatars[myId].customTags へ 'snap' を即 push することで
-            //    次フレームの self-snap ブロックが即座に発動し、camera が face.normal 方向へロックされる
+            // snap タグ復元 (ローカル即時 push + サーバ emit)
             if (ps.snap && typeof myId !== 'undefined' && myId != null) {
               try {
                 const _self = (typeof avatars !== 'undefined') ? avatars.get(myId) : null;
@@ -3945,7 +4014,7 @@
                 try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: true }); } catch (_) {}
               }
             }
-            // 3. __forcedSnapFace 復元 (優先 ①) + self-snap cache を強制 face にセット
+            // __forcedSnapFace 復元
             if (ps.forcedFace) {
               window.__forcedSnapFace = ps.forcedFace;
               if (typeof window.__syncObsSnapFaceButtons === 'function') {
@@ -3960,7 +4029,7 @@
             }
           }
           _sphWorld.priorSnapState = null;
-          _sphWorld.snapSuspended = false;  // self-snap レンダ再開 → camera が face 中心へロック
+          _sphWorld.snapSuspended = false;
           if (typeof log === 'function') log('[sphOverview OFF] アニメ完了 (snap/offaxis/forcedFace 復元)', 'ok');
         }, _SPH_OVERVIEW_ANIM_MS);
       }
