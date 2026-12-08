@@ -78,5 +78,8 @@
   })();
 </script>
 <script src="/space2-x.js"></script>
+<!-- /space2/home からの name 反映バッジ (localStorage.space2.userName) -->
+<div id="space2-user-badge" style="position:fixed;top:8px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,0.75);color:#fff;font:600 13px/1.2 system-ui,sans-serif;padding:6px 14px;border-radius:999px;z-index:99999;pointer-events:none;display:none;letter-spacing:.04em"></div>
+<script>(function(){try{var n=localStorage.getItem('space2.userName');var b=document.getElementById('space2-user-badge');if(n&&b){b.textContent=n;b.style.display='block';window.__space2UserName=n;}}catch(_){}})();</script>
 </body>
 </html>
