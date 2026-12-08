@@ -279,6 +279,7 @@ const styleConfig = {
   sphGrowth: 100,         // TreeVoxel 成長度 (0..200、100%基準)
   sphBranching: 55,       // TreeVoxel 分岐度 (0..100)
   sphPaintColorOverride: null,  // 球面侵食塗りの共通色上書き (null = 既定 videoId ハッシュ色、整数 hex = 全塗り統一色)
+  commentPopSound: false,       // /youtube コメント受信時の pop sound 再生 (観測者/マスター側で発音)
 };
 
 io.on('connection', (socket) => {
@@ -1040,6 +1041,8 @@ io.on('connection', (socket) => {
     } else if (typeof data.sphPaintColorOverride === 'number' && isFinite(data.sphPaintColorOverride)) {
       styleConfig.sphPaintColorOverride = Math.max(0, Math.min(0xffffff, Math.floor(data.sphPaintColorOverride)));
     }
+    // コメント pop sound トグル (観測者/マスター側で発音)
+    if (typeof data.commentPopSound === 'boolean') styleConfig.commentPopSound = data.commentPopSound;
     io.emit('styleConfig', styleConfig);
   });
 

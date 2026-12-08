@@ -2126,6 +2126,7 @@
         },
         transparent: true,
         depthWrite: false,
+        depthTest: false,          // Q1 案 B: 下地と混色せず常に上から重ねる (深度判定を無効化)
         side: THREE.DoubleSide,
         vertexShader: [
           'varying vec2 vLocal;',
@@ -2184,7 +2185,7 @@
       // 球面モード時は rotation.x は不要 (sphere projection が vertex 位置を決める)
       //   逆に rotation を 0 にすると plane は XY に残るが、uUseSphere=1 の vertex shader が正しく補正する
       if (!useSphere) mesh.rotation.x = -Math.PI / 2;
-      mesh.renderOrder = 11;
+      mesh.renderOrder = 100;   // Q1 案 B: ripple を他オブジェクトより後に描画 (常に最上層)
       mesh.name = 'ripple-ring';
       function update(dt) {
         mat.uniforms.uTime.value += dt;
@@ -10251,6 +10252,25 @@
     }
     waitForIO(setupSocket);
 
+    // コメント pop sound: observer/master 側で yt-comment 受信時に発音
+    //   STYLE トグルで ON/OFF 切替、既定 OFF
+    //   Audio 要素は 1 個を使い回し、currentTime=0 リセットで連投に対応
+    window.__commentPopSoundOn = false;   // STYLE styleConfig から更新
+    (function _initCommentPopSound() {
+      try {
+        const au = new Audio('/sounds/popSound.wav');
+        au.preload = 'auto';
+        au.volume = 0.6;
+        window.__playCommentPop = function() {
+          try {
+            au.currentTime = 0;
+            const p = au.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } catch (_) {}
+        };
+      } catch (_) { window.__playCommentPop = function(){}; }
+    })();
+
     function setupSocket() {
       const cfg = window.APP_CONFIG || {};
       socket = io(cfg.socketUrl || undefined, { transports: ['websocket', 'polling'] });
@@ -10775,6 +10795,10 @@
             if (treeId && cid && typeof window.__sphVideoTreeAddComment === 'function') {
               window.__sphVideoTreeAddComment(treeId, cid);
             }
+            // Pop sound 再生 (STYLE トグル ON 時のみ、観測者/マスターのみ発音)
+            if (treeId && cid && window.__commentPopSoundOn === true && (ROLE === 'observer' || ROLE === 'master')) {
+              try { window.__playCommentPop && window.__playCommentPop(); } catch (_) {}
+            }
           } else if (act === 'yt-reply') {
             // Q2: サーバー付与の treeId + replyId + parent で tree.addReply 呼出
             const treeId = (typeof data.treeId === 'string') ? data.treeId : '';
@@ -10873,6 +10897,10 @@
         if ((data.sphPaintColorOverride === null || typeof data.sphPaintColorOverride === 'number') &&
             typeof window.__setSphPaintColorOverride === 'function') {
           window.__setSphPaintColorOverride(data.sphPaintColorOverride);
+        }
+        // コメント pop sound トグル同期 (観測者/マスター側で yt-comment 受信時に発音)
+        if (typeof data.commentPopSound === 'boolean') {
+          window.__commentPopSoundOn = data.commentPopSound;
         }
       });
 

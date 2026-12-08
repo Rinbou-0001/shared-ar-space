@@ -1006,7 +1006,7 @@
 
   // ===== STYLE タブ バインド =====
   function _initStylePanel() {
-    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 100, sphBranching: 55, sphPaintColorOverride: null };
+    const cfg = { floorOpacity: 1.0, fixedCubePaused: false, sphRadius: 10, sphFov: 90, sphOverview: false, sphGrowth: 100, sphBranching: 55, sphPaintColorOverride: null, commentPopSound: false };
     const sendCfg = () => {
       if (window.__i360Socket && window.__i360Socket.connected) {
         window.__i360Socket.emit('styleConfig', cfg);
@@ -1098,6 +1098,16 @@
         sendCfg();
       });
     }
+    // コメント Pop Sound トグル
+    const popSndEl = document.getElementById('style-comment-pop-sound');
+    const popSndVal = document.getElementById('style-comment-pop-sound-val');
+    if (popSndEl) {
+      popSndEl.addEventListener('change', () => {
+        cfg.commentPopSound = popSndEl.checked;
+        if (popSndVal) popSndVal.textContent = popSndEl.checked ? 'ON' : 'OFF';
+        sendCfg();
+      });
+    }
     // サーバーから styleConfig 受信 → UI を同期
     if (window.__i360Socket) {
       window.__i360Socket.on('styleConfig', (data) => {
@@ -1148,6 +1158,11 @@
             if (sphPCEl) sphPCEl.value = hex;
             if (sphPCVal) sphPCVal.textContent = hex;
           }
+        }
+        if (typeof data.commentPopSound === 'boolean') {
+          cfg.commentPopSound = data.commentPopSound;
+          if (popSndEl) popSndEl.checked = data.commentPopSound;
+          if (popSndVal) popSndVal.textContent = data.commentPopSound ? 'ON' : 'OFF';
         }
       });
     }
