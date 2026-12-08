@@ -896,7 +896,7 @@ io.on('connection', (socket) => {
         treeIdCounter++;
         const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
         activeTrees.set(socket.id, {
-          treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 15,
+          treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 11,
           comments: [], replies: {},   // Q2: comment / reply 履歴
           // 球面侵食塗り (sphere paint) 状態
           currentVid: null,            // 直近に play された videoId (色算定用)
@@ -910,7 +910,7 @@ io.on('connection', (socket) => {
           action: 'tree-spawn-sphere',
           t: Date.now(),
           treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz,
-          growth: 150, branching: 15,
+          growth: 150, branching: 11,
         };
         io.emit('siteAction', spawnPayload);   // 全員に送信 (/youtube 発起者含む)
         console.log('[tree-spawn] id=' + treeId + ' n=(' + rot.nx.toFixed(2) + ',' + rot.ny.toFixed(2) + ',' + rot.nz.toFixed(2) + ') base=' + (u.entryTag || u.role) + ' owner=' + socket.id.slice(0,6));

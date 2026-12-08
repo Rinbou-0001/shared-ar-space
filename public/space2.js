@@ -3206,7 +3206,7 @@
     (function _buildSphVideoTreePool() {
       for (let i = 0; i < SPH_VT_POOL_SIZE; i++) {
         // 動的 tree は wave を attach して pulse アニメ対応
-        const tree = _createTree(THREE, { growth: 150, branching: 15, wave: {} });
+        const tree = _createTree(THREE, { growth: 150, branching: 11, wave: {} });
         // VerticalPop wrap: fade-in を VerticalPop の Y-axis overshoot に置換
         //   tree.group 本体に SPH_VT_SCALE を適用 → wrap group (= pop.group) 側の scale は (1,1,1) 基準
         //   fade-out は wrap group に uniform scale で適用 (従来通り 1→0)
@@ -3277,7 +3277,7 @@
         slot.state = 'free';   // 即時再利用 (fade-out 中でも OK)
       }
       const growth = (typeof data.growth === 'number') ? data.growth : 150;
-      const branching = (typeof data.branching === 'number') ? data.branching : 15;
+      const branching = (typeof data.branching === 'number') ? data.branching : 11;
       try { slot.handle.setValues(growth, branching); } catch (_) {}
       const R = _sphWorld.R;
       const up = new THREE.Vector3(0, 1, 0);
@@ -3415,10 +3415,13 @@
         return;
       }
       try {
-        const added = target.handle.addComment(commentId);
-        if (typeof log === 'function') log('[sph-vt-cm] ' + (added ? 'added' : 'skipped (dup/max)') + ' treeId=' + treeId + ' cid=' + commentId + ' total=' + target.handle.getCommentCount(), 'ok');
+        // コメント 1 件 = 分岐度 +10 (最大 200)。初期 11 → 10, 20, 30, ... と上昇。
+        const cur = target.handle.getValues();
+        const nextBranching = Math.min(200, (cur.branching || 11) + 10);
+        target.handle.setValues(cur.growth, nextBranching);
+        if (typeof log === 'function') log('[sph-vt-cm] branching ' + (cur.branching||11) + ' → ' + nextBranching + ' treeId=' + treeId + ' cid=' + commentId, 'ok');
       } catch (err) {
-        if (typeof log === 'function') log('[sph-vt-cm] addComment err: ' + err.message, 'err');
+        if (typeof log === 'function') log('[sph-vt-cm] setValues err: ' + err.message, 'err');
       }
     };
     window.__sphVideoTreeAddReply = function(treeId, parentCommentId, replyId) {
