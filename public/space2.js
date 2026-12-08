@@ -3930,10 +3930,20 @@
               }
               if (typeof window.syncObsOaBtn === 'function') { try { window.syncObsOaBtn(); } catch (_) {} }
             }
-            // 2. snap タグ復元
-            if (ps.snap && typeof myId !== 'undefined' && myId != null
-                && typeof socket !== 'undefined' && socket && socket.connected) {
-              try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: true }); } catch (_) {}
+            // 2. snap タグ復元 — ローカル即時反映 + サーバ broadcast
+            //    ネットワーク往復を待たず、avatars[myId].customTags へ 'snap' を即 push することで
+            //    次フレームの self-snap ブロックが即座に発動し、camera が face.normal 方向へロックされる
+            if (ps.snap && typeof myId !== 'undefined' && myId != null) {
+              try {
+                const _self = (typeof avatars !== 'undefined') ? avatars.get(myId) : null;
+                if (_self) {
+                  if (!_self.customTags) _self.customTags = [];
+                  if (_self.customTags.indexOf('snap') < 0) _self.customTags.push('snap');
+                }
+              } catch (_) {}
+              if (typeof socket !== 'undefined' && socket && socket.connected) {
+                try { socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: true }); } catch (_) {}
+              }
             }
             // 3. __forcedSnapFace 復元 (優先 ①) + self-snap cache を強制 face にセット
             if (ps.forcedFace) {
