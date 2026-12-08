@@ -2669,8 +2669,9 @@
     }
     function _createVerticalPop(THREE, object, opts) {
       opts = opts || {};
-      const duration = (typeof opts.duration === 'number' && opts.duration > 0) ? opts.duration : 900;
-      const overshoot = (typeof opts.overshoot === 'number' && opts.overshoot >= 0) ? opts.overshoot : 2.6;
+      // duration / overshoot は let 化 → setParams() でランタイム更新可 (コメント受信時の再発火等)
+      let duration = (typeof opts.duration === 'number' && opts.duration > 0) ? opts.duration : 900;
+      let overshoot = (typeof opts.overshoot === 'number' && opts.overshoot >= 0) ? opts.overshoot : 2.6;
       // anchor:
       //   'bottom' (既定, 原仕様): bounds.min.y を測って object.position.y を補正 → bottom = pivot
       //   'pivot' : 補正しない → object の local y=0 がそのまま pivot (呼出側で既に接地点合わせ済みの場合に使用)
@@ -2708,8 +2709,14 @@
       function reset() { start = null; seek(0); }
       function finish() { start = null; seek(1); }
       reset();
+      // ランタイムで duration / overshoot を差替える API
+      function setParams(next) {
+        if (!next) return;
+        if (typeof next.duration === 'number' && next.duration > 0) duration = next.duration;
+        if (typeof next.overshoot === 'number' && next.overshoot >= 0) overshoot = next.overshoot;
+      }
       return {
-        group, play, update, reset, finish,
+        group, play, update, reset, finish, setParams,
         get playing() { return start !== null; },
       };
     }
@@ -3419,7 +3426,16 @@
         const cur = target.handle.getValues();
         const nextBranching = Math.min(200, (cur.branching || 11) + 10);
         target.handle.setValues(cur.growth, nextBranching);
-        if (typeof log === 'function') log('[sph-vt-cm] branching ' + (cur.branching||11) + ' → ' + nextBranching + ' treeId=' + treeId + ' cid=' + commentId, 'ok');
+        // VerticalPop 再発火 (コメント専用: duration=300ms / overshoot=1.5)
+        if (target.pop && target.pop.setParams && target.pop.play) {
+          try {
+            target.pop.setParams({ duration: 300, overshoot: 1.5 });
+            target.pop.play(performance.now());
+            target.state = 'fade-in';   // tick 側で pop.update が呼ばれ続けるよう state を復帰
+            target.fadeStartT = performance.now() / 1000;
+          } catch (_) {}
+        }
+        if (typeof log === 'function') log('[sph-vt-cm] branching ' + (cur.branching||11) + ' → ' + nextBranching + ' treeId=' + treeId + ' cid=' + commentId + ' + pop replay', 'ok');
       } catch (err) {
         if (typeof log === 'function') log('[sph-vt-cm] setValues err: ' + err.message, 'err');
       }
