@@ -3692,6 +3692,11 @@
       if (on === _sphWorld.active) return;
       _sphWorld.active = on;
       window.__sceneMode = on ? 'sphere' : 'plane';
+      // A/F 面スナップボタン: plane モードでは非表示 + 強制面も解除
+      if (!on && window.__forcedSnapFace) {
+        window.__forcedSnapFace = null;
+      }
+      try { if (typeof window.__syncObsSnapFaceButtons === 'function') window.__syncObsSnapFaceButtons(); } catch (_) {}
       if (on) {
         // === 球体モードへ切替 ===
         // 退避: 既存 scene.children の visible 状態を記録 + 全部非表示 (sph-* は除外)
@@ -10492,6 +10497,12 @@
               if (typeof window.syncObsOaBtn === 'function') window.syncObsOaBtn();
               log('[avatarTag recv] snap OFF → offaxis 自動 OFF (連動)', 'ok');
             }
+            // snap OFF → A/F 強制面も OFF (仕様 2 = C 連動)
+            if (window.__forcedSnapFace) {
+              window.__forcedSnapFace = null;
+              if (typeof window.__syncObsSnapFaceButtons === 'function') window.__syncObsSnapFaceButtons();
+              log('[avatarTag recv] snap OFF に連動して A/F 強制面 → OFF', 'ok');
+            }
           }
         }
         log('avatarTag: ' + data.id.substring(0,6) + ' ' + data.tag + ' = ' + (data.on ? 'ON' : 'OFF'), 'ok');
@@ -11175,6 +11186,10 @@
       //   以後は通常の snap render ループが維持する (壁から外れなければ継続スナップ)。
       socket.on('forceSnapPos', (data) => {
         if (!data || typeof data.face !== 'string') return;
+        // 仕様 4 の補強: A/F 強制面 ON 時は /snap パネルからの別面への移動を拒否
+        if (window.__forcedSnapFace && data.face !== window.__forcedSnapFace) {
+          return;
+        }
         const face = (typeof _snapWallFaces !== 'undefined')
           ? _snapWallFaces.find((f) => f.name === data.face) : null;
         if (!face) return;
@@ -12312,10 +12327,84 @@
               socket.emit('displayConfig', { offaxis: false });
               log('snap OFF に連動して offaxis → OFF', 'ok');
             }
+            // snap OFF → A/F 強制面も OFF (仕様 2 = C 連動)
+            if (!nextOn && window.__forcedSnapFace) {
+              window.__forcedSnapFace = null;
+              if (typeof window.__syncObsSnapFaceButtons === 'function') window.__syncObsSnapFaceButtons();
+              log('snap OFF に連動して A/F 強制面 → OFF', 'ok');
+            }
           }
         });
       });
       _syncObsPlateButtons();
+
+      // ========== A面 / F面 強制スナップトグル (球体モード専用) ==========
+      //   仕様:
+      //     1,α: A/F 排他 (A ON→F OFF, F ON→A OFF)
+      //     2,A+C: A/F ON → snap タグ自動 ON / snap タグ OFF → A/F 自動 OFF
+      //     3,I:   A/F ON → offaxis 自動 ON (既存 snap↔offaxis 連動と同等)
+      //     4,a:   球体モードのみ。平面モードでは非表示
+      //     5,y:   window.__forcedSnapFace が URL FORCED_FACE パラメータより優先
+      //   顔名: 'A' → '+X' (壁-box +X face), 'F' → '-Z' (壁-box -Z face)
+      window.__forcedSnapFace = window.__forcedSnapFace || null; // null | '+X' | '-Z'
+      const _FACE_MAP_LABEL_TO_NAME = { A: '+X', F: '-Z' };
+      function _syncObsSnapFaceButtons() {
+        const aBtn = _by('obs-snap-face-a-toggle');
+        const fBtn = _by('obs-snap-face-f-toggle');
+        const sphereMode = (window.__sceneMode === 'sphere');
+        [aBtn, fBtn].forEach((b) => {
+          if (!b) return;
+          b.style.display = sphereMode ? '' : 'none';
+        });
+        if (aBtn) {
+          const on = (window.__forcedSnapFace === '+X');
+          aBtn.style.background = on ? '#06b6d4' : '#475569';
+          aBtn.style.color      = on ? '#083344' : 'white';
+        }
+        if (fBtn) {
+          const on = (window.__forcedSnapFace === '-Z');
+          fBtn.style.background = on ? '#06b6d4' : '#475569';
+          fBtn.style.color      = on ? '#083344' : 'white';
+        }
+      }
+      window.__syncObsSnapFaceButtons = _syncObsSnapFaceButtons;
+
+      function _ensureSnapOn() {
+        if (!myId || !socket || !socket.connected) return;
+        const self = avatars.get(myId);
+        const has = !!(self && self.customTags && self.customTags.indexOf('snap') >= 0);
+        if (!has) {
+          socket.emit('avatarTag', { targetId: myId, tag: 'snap', on: true });
+        }
+        if (!myDisplay.offaxis) {
+          myDisplay.offaxis = true;
+          try { socket.emit('displayConfig', { offaxis: true }); } catch (_) {}
+          if (typeof syncObsOaBtn === 'function') syncObsOaBtn();
+        }
+      }
+
+      function _toggleSnapFace(label) {
+        if (window.__sceneMode !== 'sphere') { log('A/F面スナップは球体モードのみ', 'warn'); return; }
+        const faceName = _FACE_MAP_LABEL_TO_NAME[label];
+        if (!faceName) return;
+        if (window.__forcedSnapFace === faceName) {
+          // 同じボタンを押した → OFF
+          window.__forcedSnapFace = null;
+          log(label + '面スナップ → OFF', 'ok');
+        } else {
+          // 排他: 別の face へ切替 (or 新規 ON)
+          window.__forcedSnapFace = faceName;
+          log(label + '面スナップ → ON (face=' + faceName + ')', 'ok');
+          // snap + offaxis 自動 ON
+          _ensureSnapOn();
+          // self-snap cache をクリアして次フレームで強制 face を選択
+          try { _snapSelfCache = null; } catch (_) {}
+        }
+        _syncObsSnapFaceButtons();
+      }
+      _bind('obs-snap-face-a-toggle', 'click', () => _toggleSnapFace('A'));
+      _bind('obs-snap-face-f-toggle', 'click', () => _toggleSnapFace('F'));
+      _syncObsSnapFaceButtons();
 
       // ========== FOV 入力 (Enter で適応) ==========
       //   camera.fov (vertical) を書き換え + apex-base 距離 d = H / (2 tan(fov/2)) を再計算。
@@ -13602,12 +13691,31 @@
               let _picked = _snapSelfCache;
               // 新規 face 選択を検知 (snap 初期発火 or 別 face への切替)
               let _isFreshPick = false;
+              // A/F 強制面 (window.__forcedSnapFace) 最優先
+              if (window.__forcedSnapFace) {
+                const _forced = _snapWallFaces.find((f) => f.name === window.__forcedSnapFace);
+                if (_forced && _picked !== _forced) {
+                  _picked = _forced;
+                  _snapSelfCache = _picked;
+                  _isFreshPick = true;
+                }
+              }
               if (!_picked || _visible.indexOf(_picked) < 0) {
-                _picked = (_visible.length === 1)
-                  ? _visible[0]
-                  : _visible[Math.floor(Math.random() * _visible.length)];
-                _snapSelfCache = _picked;
-                _isFreshPick = true;
+                if (window.__forcedSnapFace) {
+                  // 強制面が視界外でも強制固定 (観測者が反対を向いていても戻す)
+                  const _forced = _snapWallFaces.find((f) => f.name === window.__forcedSnapFace);
+                  if (_forced) {
+                    _picked = _forced;
+                    _snapSelfCache = _picked;
+                    _isFreshPick = true;
+                  }
+                } else {
+                  _picked = (_visible.length === 1)
+                    ? _visible[0]
+                    : _visible[Math.floor(Math.random() * _visible.length)];
+                  _snapSelfCache = _picked;
+                  _isFreshPick = true;
+                }
               }
               // wall-box local 空間で face 法線軸を ±h に lock、他 2 軸を [-h, h] にクランプ
               _wbInvQ.copy(_wallBox.quaternion).invert();
@@ -13703,9 +13811,11 @@
           //   FORCED_FACE 指定時はその面固定 (2 画面 L 字構成)、未指定なら視線最前面を自動選択
           if (_sphWorld && _sphWorld.active && ROLE !== 'camera') {
             let _pickedFace = null;
-            if (FORCED_FACE) {
+            // 仕様 5=y: window.__forcedSnapFace が URL FORCED_FACE パラメータより優先
+            const _effFace = window.__forcedSnapFace || FORCED_FACE;
+            if (_effFace) {
               for (let i = 0; i < _snapWallFaces.length; i++) {
-                if (_snapWallFaces[i].name === FORCED_FACE) { _pickedFace = _snapWallFaces[i]; break; }
+                if (_snapWallFaces[i].name === _effFace) { _pickedFace = _snapWallFaces[i]; break; }
               }
             } else {
               // 視線最前面 = camera forward と face.normal の内積が最大 (= 最も正対) の face
