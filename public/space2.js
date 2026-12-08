@@ -2987,7 +2987,8 @@
           '}\n' +
           shader.fragmentShader.replace('#include <dithering_fragment>',
             'vec3 _objN = normalize(vObjNormal_paint);\n' +
-            'vec3 _paintRGB = vec3(0.0); float _paintA = 0.0;\n' +
+            '// 案 ア: Last wins (新しい session が古い session を上書き、混色なし)\n' +
+            'vec3 _lastColor = vec3(0.0); float _lastA = 0.0;\n' +
             'for (int i = 0; i < ' + SPH_PAINT_MAX + '; i++) {\n' +
             '  if (i >= uPaintCount) break;\n' +
             '  vec3 c = uPaintCenter[i]; float r = uPaintRadius[i]; float fd = uPaintFade[i]; float sd = uPaintSeed[i];\n' +
@@ -2998,16 +2999,14 @@
             '  float nMix = nLow * 0.8 + nHigh * 0.2;\n' +
             '  float rEff = r * (0.65 + nMix * 0.7);\n' +
             '  float ang = acos(clamp(dot(_objN, c), -1.0, 1.0));\n' +
-            '  float m = 1.0 - smoothstep(rEff * 0.95, rEff, ang);\n' +   // ソフトエッジ 5%
+            '  float m = 1.0 - smoothstep(rEff * 0.95, rEff, ang);\n' +
             '  float a = m * fd;\n' +
             '  vec3 colUsed = (uPaintOverrideEnabled == 1) ? uPaintOverrideColor : uPaintColor[i];\n' +
-            '  _paintRGB += colUsed * a;\n' +
-            '  _paintA += a;\n' +
+            '  // alpha が閾値を越えた paint は常に上書き (時系列順の最後が勝つ)\n' +
+            '  if (a > 0.01) { _lastColor = colUsed; _lastA = a; }\n' +
             '}\n' +
-            'if (_paintA > 0.0) {\n' +
-            '  vec3 _blended = _paintRGB / max(_paintA, 0.001);\n' +
-            '  float _finalA = min(1.0, _paintA);\n' +
-            '  gl_FragColor.rgb = mix(gl_FragColor.rgb, _blended, _finalA);\n' +
+            'if (_lastA > 0.0) {\n' +
+            '  gl_FragColor.rgb = mix(gl_FragColor.rgb, _lastColor, min(1.0, _lastA));\n' +
             '}\n' +
             '#include <dithering_fragment>');
       };
