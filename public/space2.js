@@ -13600,17 +13600,24 @@
             }
             if (_visible.length > 0) {
               let _picked = _snapSelfCache;
+              // 新規 face 選択を検知 (snap 初期発火 or 別 face への切替)
+              let _isFreshPick = false;
               if (!_picked || _visible.indexOf(_picked) < 0) {
                 _picked = (_visible.length === 1)
                   ? _visible[0]
                   : _visible[Math.floor(Math.random() * _visible.length)];
                 _snapSelfCache = _picked;
+                _isFreshPick = true;
               }
               // wall-box local 空間で face 法線軸を ±h に lock、他 2 軸を [-h, h] にクランプ
               _wbInvQ.copy(_wallBox.quaternion).invert();
               _wbTmp.copy(camera.position).sub(_wallBox.position).applyQuaternion(_wbInvQ);
               const _ln = _wallBoxPickedLocalNormal(_picked.name);
               const _h  = WALLBOX_HALF;
+              if (_isFreshPick) {
+                // 新規選択時: 面中心 (tangent 軸 = 0) + 法線軸 ±h に強制配置
+                _wbTmp.set(0, 0, 0);
+              }
               if (_ln) {
                 if (Math.abs(_ln.x) > 0.5)      _wbTmp.x = _ln.x * _h;
                 else if (Math.abs(_ln.y) > 0.5) _wbTmp.y = _ln.y * _h;
