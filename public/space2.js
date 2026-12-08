@@ -3885,6 +3885,10 @@
           snap: _hadSnap,
           offaxis: _hadOffaxis,
           forcedFace: _hadForcedFace,
+          // 球面姿勢 (overview 中の WASD/drag で変化するため突入前の値を保持)
+          normal:  _sphWorld.normal.clone(),
+          forward: _sphWorld.forward.clone(),
+          pitch:   _sphWorld.pitch,
         };
         _sphWorld.snapSuspended = true;   // self-snap / off-axis をローカルで一時停止
         _sphWorld.mode = 1;               // blend 0→1 開始 (camera が overview へ移動)
@@ -3913,6 +3917,11 @@
         _sphWorld.pendingOverviewTimer = setTimeout(() => {
           _sphWorld.pendingOverviewTimer = null;
           if (ps) {
+            // 0. 球面姿勢 (normal/forward/pitch) 復元 — self-snap 再開前に実行
+            //    _sphWorldTick が計算する eye が wall-box 内に戻ることを保証する
+            if (ps.normal)  _sphWorld.normal.copy(ps.normal);
+            if (ps.forward) _sphWorld.forward.copy(ps.forward);
+            if (typeof ps.pitch === 'number') _sphWorld.pitch = ps.pitch;
             // 1. offaxis 復元
             if (ps.offaxis && typeof myDisplay !== 'undefined' && !myDisplay.offaxis) {
               myDisplay.offaxis = true;
