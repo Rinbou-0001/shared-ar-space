@@ -6,6 +6,17 @@ const screens=[...document.querySelectorAll('.screen')];
 function show(id){screens.forEach(s=>{const active=s.id===id;s.classList.toggle('active',active);s.inert=!active;});}
 const input=document.querySelector('#name');
 document.querySelector('#start').addEventListener('click',()=>show('signin'));
+// socket.io ロード後に init (window.__homeInit = 一度だけ接続)
+let __homeSocket = null;
+window.__homeInit = function(){
+ if (__homeSocket || typeof io === 'undefined') return;
+ const cfg = window.APP_CONFIG || {};
+ try {
+   __homeSocket = cfg.socketUrl ? io(cfg.socketUrl) : io();
+ } catch(e) { console.log('[home] socket err', e); }
+};
+try { if (typeof io !== 'undefined') window.__homeInit(); } catch(_) {}
+
 document.querySelector('#login').addEventListener('submit',e=>{
  e.preventDefault();
  const name=input.value.trim();
@@ -14,17 +25,30 @@ document.querySelector('#login').addEventListener('submit',e=>{
  try{localStorage.setItem('space2.userName',name)}catch{}
  try{sessionStorage.setItem('windowsName',name)}catch{}
  // サインイン時刻 + userToken (/youtube が emit 時に埋め込み、サーバが activeTrees に紐付け)
+ let userToken = null;
+ const signInTime = Date.now();
  try{
-   const signInTime = Date.now();
-   let userToken = localStorage.getItem('space2.userToken');
+   userToken = localStorage.getItem('space2.userToken');
    if (!userToken) {
-     // UUID v4 相当 (crypto が無ければ Math.random で代替)
      if (window.crypto && window.crypto.randomUUID) userToken = window.crypto.randomUUID();
      else userToken = 'u-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
      localStorage.setItem('space2.userToken', userToken);
    }
    localStorage.setItem('space2.signInTime', String(signInTime));
  }catch{}
+ // サインイン通知を全クライアントに broadcast
+ //   → /space2 観測者側で overview モード ON 中なら解除される
+ try {
+   if (!__homeSocket) window.__homeInit();
+   if (__homeSocket && __homeSocket.connected) {
+     __homeSocket.emit('home-signin', { userToken, signInTime });
+   } else if (__homeSocket) {
+     // 接続待ち (1 回限りの one-shot)
+     __homeSocket.once('connect', () => {
+       try { __homeSocket.emit('home-signin', { userToken, signInTime }); } catch(_) {}
+     });
+   }
+ } catch(_) {}
  document.querySelector('#display-name').textContent=name;
  show('portal');
 });

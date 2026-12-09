@@ -3531,9 +3531,9 @@
       const up = this._up;
       let slot = 0;
       const maxSlots = isRock ? this.ROCK_POOL : this.GRASS_POOL;
-      // Q2: 北極 (0,1,0) を中心とする球面弧 1m 半径内は spawn 不可
+      // Q2: 北極 (0,1,0) を中心とする球面弧 3m 半径内は spawn 不可 (視覚的に明確な "穴" を確保)
       //   cos(arc/R) = 閾値。sample.n.y >= この値なら deadzone 内
-      const SPAWN_DEADZONE_ARC = 1.0;
+      const SPAWN_DEADZONE_ARC = 3.0;
       const deadzoneCosThresh = Math.cos(SPAWN_DEADZONE_ARC / R);
       for (const idx of candidates) {
         if (slot >= maxSlots) break;
@@ -3647,7 +3647,7 @@
         //   panelSignIn   : /home サインイン時刻 (HH:MM:SS)
         //   両方 viewerEye (wall-box 中心) 方向を向く。overview 中は非表示。
         //   CanvasTexture + PlaneGeometry(0.3×0.08) + DoubleSide 両面可視化。
-        const _mkPanel = (initialText, kind) => {
+        const _mkPanel = (initialText, kind, scale = 1) => {
           const canvas = document.createElement('canvas');
           canvas.width = 384; canvas.height = 96;    // 4:1 比率、PlaneGeometry と整合
           const ctx = canvas.getContext('2d');
@@ -3657,7 +3657,7 @@
             map: tex, transparent: true, side: THREE.DoubleSide,
             depthWrite: false, depthTest: false,   // オクルージョン無視で常に最前面描画
           });
-          const geo = new THREE.PlaneGeometry(0.3, 0.08);
+          const geo = new THREE.PlaneGeometry(0.3 * scale, 0.08 * scale);
           const mesh = new THREE.Mesh(geo, mat);
           mesh.name = 'sph-vt-panel-' + kind + '-' + i;
           mesh.visible = false;
@@ -3683,7 +3683,7 @@
           return { mesh, canvas, ctx, tex, draw };
         };
         const panelPlay   = _mkPanel('+0:00',   'play');
-        const panelSignIn = _mkPanel('00:00:00','signin');
+        const panelSignIn = _mkPanel('00:00', 'signin', 2);   // サインイン時刻は 2 倍サイズ
         scene.add(panelPlay.mesh);
         scene.add(panelSignIn.mesh);
 
@@ -11687,14 +11687,30 @@
         }
         // 3. Enter キー 全画面化は共通挙動として常時 ON (親 window keydown ハンドラ + iframe 転送側で実装済)
         //    URL_PRESET.fullscreen は旧仕様との互換性で残置、挙動は同じ (常時 ON)
-        // 4. BGM 自動 ON (共通起動 = snapFace + overview + fullscreen 3 つ揃った URL)
-        if (URL_PRESET.snapFaceName && URL_PRESET.overview && URL_PRESET.fullscreen) {
+        // 4. BGM 自動 ON (A 面専用 = snapFace=A + overview + fullscreen の URL)
+        if (URL_PRESET.snapFaceLabel === 'A' && URL_PRESET.overview && URL_PRESET.fullscreen) {
           if (typeof _bgm !== 'undefined' && _bgm) {
             _bgm.setEnabled(true);
-            log('[URL preset] BGM 自動 ON (ユーザジェスチャで再生開始)', 'ok');
+            log('[URL preset] BGM 自動 ON (A 面限定、ユーザジェスチャで再生開始)', 'ok');
           }
         }
       };
+
+      // /home サインイン通知 — overview モード ON 中なら解除 (クリックと同等の挙動)
+      //   URL プリセット由来の overview (__urlOverviewLocked=true) も解除される
+      socket.on('home-signin', (data) => {
+        try {
+          const overviewOn = !!(_sphWorld && _sphWorld.active && _sphWorld.mode === 1);
+          if (!overviewOn) return;
+          window.__urlOverviewLocked = false;
+          if (typeof window.__setSphOverview === 'function') {
+            window.__setSphOverview(false);
+          }
+          log('[home-signin recv] overview 解除 (userToken=' + (data && data.userToken ? data.userToken.slice(0,8) : '-') + ')', 'ok');
+        } catch (e) {
+          log('[home-signin recv] error: ' + (e && e.message), 'err');
+        }
+      });
 
       // Landscape config (rock/grass/river 面積比率 + 河川パラメータ) を受信して反映
       socket.on('landscapeConfig', (data) => {

@@ -2,4 +2,17 @@
 <section id="intro" class="screen active"><button id="start" class="intro-button"><span class="title">Windows</span><span class="tap">Tap</span></button></section>
 <section id="signin" class="screen" inert><form id="login"><svg class="avatar" viewBox="0 0 74 74" aria-hidden="true"><circle cx="37" cy="37" r="37" fill="black"/><circle cx="37" cy="30" r="15" fill="white"/><path d="M12 61 Q37 34 62 61 A35 35 0 0 1 12 61" fill="white"/></svg><input id="name" aria-label="NAME" placeholder="NAME" maxlength="40" autocomplete="nickname" required><button class="sign" type="submit">Sign in</button></form></section>
 <section id="portal" class="screen" inert><div class="identity"><svg viewBox="0 0 74 74" aria-hidden="true"><circle cx="37" cy="37" r="37"/><circle cx="37" cy="30" r="15" fill="white"/><path d="M12 61 Q37 34 62 61 A35 35 0 0 1 12 61" fill="white"/></svg><span id="display-name"></span></div><a class="world circle" href="/space2" aria-label="World (/space2)"><span class="world-art" aria-hidden="true"></span></a><a class="movie circle" href="/space2/youtube" aria-label="Movie (/space2/youtube)"><svg viewBox="0 0 150 100"><rect x="4" y="4" width="142" height="92" rx="8" fill="none" stroke="white" stroke-width="4"/><path d="M61 32 Q59 30 59 34 V66 Q59 70 63 68 L94 51 Q97 49 94 47Z" fill="white"/></svg></a><a class="blue circle" href="/space2/x" aria-label="Blue (/space2/x)"></a></section>
-</main><script src="/space2-home/app.js"></script></body></html>
+</main>
+<script src="/config.js"></script>
+<script>
+(function() {
+  // socket.io をサーバから動的ロード (space2-youtube.html と同系統)
+  const cfg = window.APP_CONFIG || {};
+  const base = (cfg.socketUrl || '').replace(/\/$/, '');
+  const s = document.createElement('script');
+  s.src = base + '/socket.io/socket.io.js';
+  s.onload = () => { if (window.__homeInit) window.__homeInit(); };
+  document.head.appendChild(s);
+})();
+</script>
+<script src="/space2-home/app.js"></script></body></html>
