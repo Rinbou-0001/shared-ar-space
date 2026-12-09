@@ -168,6 +168,18 @@ const info360Config = {
 //   /youtube 入室時に生成、/youtube ソケット切断時に fade-out broadcast
 //   新規 space2 接続時に既存ツリーを全て配信 (resync)
 const activeTrees = new Map();
+// /home sign-in token → signInTime 記録 (同時最大 8 人、LRU 風に最古を破棄)
+const USER_TOKENS_MAX = 8;
+const userTokens = new Map();   // userToken → { signInTime: epoch ms }
+function _recordSignIn(token, signInTime) {
+  if (!token) return;
+  if (userTokens.has(token)) { userTokens.delete(token); userTokens.set(token, { signInTime }); return; }
+  userTokens.set(token, { signInTime });
+  while (userTokens.size > USER_TOKENS_MAX) {
+    const first = userTokens.keys().next().value;
+    userTokens.delete(first);
+  }
+}
 let treeIdCounter = 0;
 
 // 球体モード ランダム TreeVoxel (サーバー自動 spawn、/youtube 無関係)
@@ -366,6 +378,8 @@ io.on('connection', (socket) => {
       t: Date.now(), treeId: entry.treeId,
       nx: entry.nx, ny: entry.ny, nz: entry.nz,
       growth: entry.growth, branching: entry.branching,
+      signInTime: entry.signInTime || null,
+      currentPlayTime: entry.currentPlayTime || 0,
     });
     // 球面侵食塗り: 現在の paint state を resync
     {
@@ -834,7 +848,7 @@ io.on('connection', (socket) => {
     // 効果15 情報空間360 ライブ投稿 (post 内容は data.payload に JSON)
     'info360-post',
     // 球体モード 動的 TreeVoxel: /youtube 入室時トリガー + サーバーが座標計算 + 切断で fade-out
-    'youtube-enter', 'tree-spawn-sphere', 'tree-fade-out',
+    'youtube-enter', 'tree-spawn-sphere', 'tree-fade-out', 'yt-time', 'tree-time-update',
     // 動画 play/pause 状態 → 該当 tree の pulse animation 制御
     'video-play-state',
     // Pulse パラメータ変更 (STYLE 連動)
@@ -914,9 +928,23 @@ io.on('connection', (socket) => {
         );
         treeIdCounter++;
         const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
+        // /home サインインとの紐付け: payload に userToken があれば signInTime 復元
+        let signInTime = null;
+        if (data.userToken) {
+          // 直接 payload に signInTime があれば優先 (初回接続時)
+          if (typeof data.signInTime === 'number' && data.signInTime > 0) {
+            signInTime = data.signInTime;
+            _recordSignIn(data.userToken, signInTime);
+          } else if (userTokens.has(data.userToken)) {
+            signInTime = userTokens.get(data.userToken).signInTime;
+          }
+        }
         activeTrees.set(socket.id, {
           treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 11,
           comments: [], replies: {},   // Q2: comment / reply 履歴
+          userToken: data.userToken || null,
+          signInTime,                  // /home サインイン時刻 (epoch ms、null = 未サインイン)
+          currentPlayTime: 0,          // /youtube 再生中の現在秒 (yt-time で更新)
           // 球面侵食塗り (sphere paint) 状態
           currentVid: null,            // 直近に play された videoId (色算定用)
           playing: false,              // 再生中フラグ
@@ -930,6 +958,7 @@ io.on('connection', (socket) => {
           t: Date.now(),
           treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz,
           growth: 150, branching: 11,
+          signInTime, currentPlayTime: 0,
         };
         io.emit('siteAction', spawnPayload);   // 全員に送信 (/youtube 発起者含む)
         console.log('[tree-spawn] id=' + treeId + ' n=(' + rot.nx.toFixed(2) + ',' + rot.ny.toFixed(2) + ',' + rot.nz.toFixed(2) + ') base=' + (u.entryTag || u.role) + ' owner=' + socket.id.slice(0,6));
@@ -947,6 +976,18 @@ io.on('connection', (socket) => {
           t: Date.now(), treeId: entry.treeId, commentId: data.commentId, target: data.target,
         });
         console.log('[yt-comment] tree=' + entry.treeId + ' cid=' + data.commentId + ' total=' + entry.comments.length);
+      }
+    }
+    // /youtube 再生中の currentTime を周期的に受信 → 該当 tree の currentPlayTime を更新 + broadcast
+    //   パネル #1 (経過時間表示) 用
+    if (data.action === 'yt-time') {
+      const entry = activeTrees.get(socket.id);
+      if (entry && typeof data.currentTime === 'number' && isFinite(data.currentTime)) {
+        entry.currentPlayTime = Math.max(0, data.currentTime);
+        io.emit('siteAction', {
+          clientId: 'server', site: 'server', action: 'tree-time-update',
+          t: Date.now(), treeId: entry.treeId, currentPlayTime: entry.currentPlayTime,
+        });
       }
     }
     // Q2: /youtube yt-reply → 親コメントの replies 配列に追加 + treeId 添付再 broadcast

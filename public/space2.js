@@ -3557,8 +3557,53 @@
         ripple.mesh.renderOrder = 12;
         ripple.mesh.visible = false;
         scene.add(ripple.mesh);
+        // ===== 時刻パネル (2 枚、tree に紐付き) =====
+        //   panelPlayTime : /youtube 再生中の時間経過 (M:SS or H:MM:SS)
+        //   panelSignIn   : /home サインイン時刻 (HH:MM:SS)
+        //   両方 viewerEye (wall-box 中心) 方向を向く。overview 中は非表示。
+        //   CanvasTexture + PlaneGeometry(0.3×0.08) + DoubleSide 両面可視化。
+        const _mkPanel = (initialText, kind) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 384; canvas.height = 96;    // 4:1 比率、PlaneGeometry と整合
+          const ctx = canvas.getContext('2d');
+          const tex = new THREE.CanvasTexture(canvas);
+          tex.anisotropy = 4;
+          const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+          const geo = new THREE.PlaneGeometry(0.3, 0.08);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.name = 'sph-vt-panel-' + kind + '-' + i;
+          mesh.visible = false;
+          mesh.renderOrder = 15;
+          const draw = (text) => {
+            ctx.clearRect(0, 0, 384, 96);
+            // 背景 (半透明ピル)
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+            ctx.beginPath();
+            const r = 30;
+            ctx.moveTo(r, 0); ctx.lineTo(384 - r, 0); ctx.quadraticCurveTo(384, 0, 384, r);
+            ctx.lineTo(384, 96 - r); ctx.quadraticCurveTo(384, 96, 384 - r, 96);
+            ctx.lineTo(r, 96); ctx.quadraticCurveTo(0, 96, 0, 96 - r);
+            ctx.lineTo(0, r); ctx.quadraticCurveTo(0, 0, r, 0);
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 56px system-ui,sans-serif';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(text, 192, 48);
+            tex.needsUpdate = true;
+          };
+          draw(initialText);
+          return { mesh, canvas, ctx, tex, draw };
+        };
+        const panelPlay   = _mkPanel('+0:00',   'play');
+        const panelSignIn = _mkPanel('00:00:00','signin');
+        scene.add(panelPlay.mesh);
+        scene.add(panelSignIn.mesh);
+
         _sphVideoTrees.push({
           handle: tree, group: g, pop: pop, ripple: ripple,
+          panelPlay, panelSignIn,
+          signInTime: null,        // epoch ms (null = 非表示)
+          currentPlayTime: 0,      // sec
           state: 'free',        // 'free' | 'fade-in' (= popping) | 'active' | 'fade-out'
           birthT: 0, fadeStartT: 0, curScale: 0,
           kind: 'yt',           // 'yt' | 'random'
@@ -3653,6 +3698,36 @@
         slot.ripple.mesh.visible = (slot.kind === 'random');   // random は即可視
         if (pulseColor !== null) {
           try { slot.ripple.material.uniforms.uColor.value.setHex(pulseColor); } catch (_) {}
+        }
+      }
+      // パネル配置 + メタデータ適用
+      slot.signInTime      = (typeof data.signInTime === 'number' && data.signInTime > 0) ? data.signInTime : null;
+      slot.currentPlayTime = (typeof data.currentPlayTime === 'number') ? data.currentPlayTime : 0;
+      // ripple 端付近: tree 位置から ripple 半径 (3m) 方向へオフセット。球面接線 (tangent) 方向に任意の 1 本選ぶ。
+      //   tangent = (任意の world 軸と n の cross で接線取得)
+      const _refUp = (Math.abs(n.y) > 0.9) ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+      const _tan = new THREE.Vector3().crossVectors(_refUp, n).normalize();
+      const treeBase = n.clone().multiplyScalar(R);
+      if (slot.panelPlay && slot.panelPlay.mesh) {
+        // ripple 端付近: tree 位置 + 接線方向 2.6m + 法線方向 0.1m 上
+        const p = treeBase.clone().addScaledVector(_tan, 2.6).addScaledVector(n, 0.10);
+        slot.panelPlay.mesh.position.copy(p);
+        slot.panelPlay.mesh.visible = false;   // yt-time 受信で可視化
+        slot.panelPlay.draw('+0:00');
+      }
+      if (slot.panelSignIn && slot.panelSignIn.mesh) {
+        // tree 頂点付近: tree base + 法線方向 5.5m (概ね tree 高さ)
+        const p = treeBase.clone().addScaledVector(n, 5.5);
+        slot.panelSignIn.mesh.position.copy(p);
+        if (slot.signInTime) {
+          const d = new Date(slot.signInTime);
+          const hh = String(d.getHours()).padStart(2, '0');
+          const mm = String(d.getMinutes()).padStart(2, '0');
+          const ss = String(d.getSeconds()).padStart(2, '0');
+          slot.panelSignIn.draw(hh + ':' + mm + ':' + ss);
+          slot.panelSignIn.mesh.visible = true;
+        } else {
+          slot.panelSignIn.mesh.visible = false;
         }
       }
       // random: 即 pulse 起動 (Q7=b: 常時 pulse ON)
@@ -3975,7 +4050,25 @@
             if (t.handle && t.handle.stop) t.handle.stop();
             t.videoId = null;
             t.kind = 'yt';   // reset
+            // パネル消去 (Q5=①: tree fade-out と同期)
+            if (t.panelPlay   && t.panelPlay.mesh)   t.panelPlay.mesh.visible = false;
+            if (t.panelSignIn && t.panelSignIn.mesh) t.panelSignIn.mesh.visible = false;
+            t.signInTime = null; t.currentPlayTime = 0;
           }
+        }
+        // パネル向き更新: viewerEye (= wall-box 中心 = 固定ワールド座標) を向く
+        //   overview 中は非表示。fade-out 中の透明度は mesh.scale で間接表現。
+        if (t.state === 'fade-in' || t.state === 'active' || t.state === 'fade-out') {
+          const overview = !!(_sphWorld && _sphWorld.mode === 1);
+          const fadeK = (t.state === 'fade-out') ? Math.max(0, t.curScale) : 1;
+          [t.panelPlay, t.panelSignIn].forEach((pn) => {
+            if (!pn || !pn.mesh) return;
+            if (overview) { pn.mesh.visible = false; return; }
+            if (pn.mesh.visible) {
+              pn.mesh.lookAt(viewerEye);
+              pn.mesh.scale.setScalar(Math.max(0.01, fadeK));
+            }
+          });
         }
       }
     };
@@ -11298,6 +11391,23 @@
           } else if (act === 'tree-fade-out') {
             // /youtube 側の通信切断 → サーバーから該当 treeId の fade-out 指令
             if (typeof window.__sphVideoTreeFadeOutById === 'function') window.__sphVideoTreeFadeOutById(data.treeId);
+          } else if (act === 'tree-time-update') {
+            // /youtube 再生中の時間経過 → 該当 tree のパネル #1 を更新
+            try {
+              const tid = data.treeId;
+              const ct = Number(data.currentPlayTime) || 0;
+              const t = _sphVideoTrees.find((x) => x.treeId === tid && (x.state === 'fade-in' || x.state === 'active'));
+              if (t && t.panelPlay) {
+                t.currentPlayTime = ct;
+                // フォーマット: +M:SS (経過秒) のみ
+                const total = Math.floor(ct);
+                const mm = Math.floor(total / 60);
+                const ss = total % 60;
+                const txt = '+' + mm + ':' + String(ss).padStart(2, '0');
+                t.panelPlay.draw(txt);
+                t.panelPlay.mesh.visible = true;
+              }
+            } catch (_) {}
           } else if (act === 'video-play-state') {
             // 動画 play/pause 状態 → 該当 videoId の tree.pulse を play/pause
             const vid = (typeof data.target === 'string') ? data.target : '';

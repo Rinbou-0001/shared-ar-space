@@ -686,8 +686,37 @@
         // 球体モード用: /youtube 入室時に youtube-enter 発火 (master が受けて TreeVoxel spawn 計算)
         //   接続成立後 1 回だけ emit (平面モード時は無視される)
         try {
-          emitSiteAction({ action: 'youtube-enter', target: 'init' });
-          log('youtube-enter emitted');
+          // /home サインイン情報を埋め込み (サーバで該当 tree に signInTime 紐付け)
+          let userToken = null, signInTime = null;
+          try {
+            userToken = localStorage.getItem('space2.userToken') || null;
+            const st = localStorage.getItem('space2.signInTime');
+            signInTime = st ? Number(st) : null;
+            if (!isFinite(signInTime)) signInTime = null;
+          } catch (_) {}
+          emitSiteAction({ action: 'youtube-enter', target: 'init', userToken, signInTime });
+          log('youtube-enter emitted token=' + (userToken ? userToken.slice(0,8) : '-') + ' signInTime=' + signInTime);
+        } catch (_) {}
+        // 再生中の currentTime を周期的に emit (パネル #1 用)
+        //   このサイトはシミュレーション (real YT player ではない) のため、
+        //   playing=yes の累積秒をクライアント側カウンタで算出する。
+        //   vid 切替で 0 リセット。
+        try {
+          if (window.__ytTimeTimer) clearInterval(window.__ytTimeTimer);
+          window.__ytPlayCounter = { vid: null, elapsed: 0, lastT: performance.now() };
+          window.__ytTimeTimer = setInterval(() => {
+            try {
+              const p = document.querySelector('.sim-player');
+              const vid = p ? (p.dataset.videoId || p.dataset.vid || '') : '';
+              const playing = p ? (p.dataset.playing === 'yes') : false;
+              const now = performance.now();
+              const c = window.__ytPlayCounter;
+              if (c.vid !== vid) { c.vid = vid; c.elapsed = 0; }   // 動画切替で 0 リセット
+              if (playing) c.elapsed += Math.max(0, (now - c.lastT) / 1000);
+              c.lastT = now;
+              emitSiteAction({ action: 'yt-time', target: 'tick', currentTime: c.elapsed });
+            } catch (_) {}
+          }, 1000);   // 1 秒周期
         } catch (_) {}
       });
       socket.on('disconnect', () => {

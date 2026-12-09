@@ -13,6 +13,18 @@ document.querySelector('#login').addEventListener('submit',e=>{
  // 遷移先で共通利用: localStorage.space2.userName
  try{localStorage.setItem('space2.userName',name)}catch{}
  try{sessionStorage.setItem('windowsName',name)}catch{}
+ // サインイン時刻 + userToken (/youtube が emit 時に埋め込み、サーバが activeTrees に紐付け)
+ try{
+   const signInTime = Date.now();
+   let userToken = localStorage.getItem('space2.userToken');
+   if (!userToken) {
+     // UUID v4 相当 (crypto が無ければ Math.random で代替)
+     if (window.crypto && window.crypto.randomUUID) userToken = window.crypto.randomUUID();
+     else userToken = 'u-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
+     localStorage.setItem('space2.userToken', userToken);
+   }
+   localStorage.setItem('space2.signInTime', String(signInTime));
+ }catch{}
  document.querySelector('#display-name').textContent=name;
  show('portal');
 });
