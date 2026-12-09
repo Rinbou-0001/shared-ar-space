@@ -72,6 +72,28 @@
     })();
     if (FORCED_FACE) log('[sphere off-axis] forced face = ' + FORCED_FACE + ' (2-screen L mode)', 'ok');
 
+    // URL プリセット (起動時自動設定)
+    //   ?snapFace=A|F  — A=+X, F=-Z 強制スナップ面 (overview OFF 時にこの面へ着地)
+    //   ?overview=1    — 入室直後 overview 視点 (ローカルのみ、サーバ非同期)
+    //   ?fullscreen=1  — Enter キー押下で全画面化 (初回のみ)
+    //   使用例: /space2?role=observer&snapFace=A&overview=1&fullscreen=1
+    const URL_PRESET = {
+      snapFaceLabel: (() => {
+        const raw = (params.get('snapFace') || '').trim().toUpperCase();
+        return (raw === 'A' || raw === 'F') ? raw : null;
+      })(),
+      overview:   params.get('overview')   === '1',
+      fullscreen: params.get('fullscreen') === '1',
+    };
+    // ラベル → face name (A=+X, F=-Z)
+    URL_PRESET.snapFaceName = URL_PRESET.snapFaceLabel === 'A' ? '+X'
+                            : URL_PRESET.snapFaceLabel === 'F' ? '-Z' : null;
+    if (URL_PRESET.snapFaceName || URL_PRESET.overview || URL_PRESET.fullscreen) {
+      log('[URL preset] ' + JSON.stringify(URL_PRESET), 'ok');
+    }
+    // URL overview がロックされている間は styleConfig.sphOverview を無視する (Q2=①)
+    window.__urlOverviewLocked = !!URL_PRESET.overview;
+
     document.body.classList.toggle('is-camera',   ROLE === 'camera');
     document.body.classList.toggle('is-observer', ROLE === 'observer');
     document.body.classList.toggle('is-master',   ROLE === 'master');
@@ -4204,7 +4226,29 @@
       _sphDummy.updateMatrixWorld(true);
       return _sphDummy.quaternion.clone();
     }
-    window.__setSphOverview = function(on) {
+    window.__setSphOverview = function(on, opts) {
+      // preset モード: URL 起動時に overview ON + priorSnapState を注入
+      //   使い方: __setSphOverview('preset', { forcedFace: '+X', snap: true, offaxis: true })
+      //   既存の snap/offaxis をサーバに emit せず、クリック時 (OFF 発火) に初めて emit される
+      if (on === 'preset') {
+        opts = opts || {};
+        _sphWorld.priorSnapState = {
+          snap:       !!opts.snap,
+          offaxis:    !!opts.offaxis,
+          forcedFace: opts.forcedFace || null,
+          normal:  _sphWorld.normal.clone(),
+          forward: _sphWorld.forward.clone(),
+          pitch:   _sphWorld.pitch,
+        };
+        _sphWorld.snapSuspended = true;
+        _sphWorld.mode = 1;
+        _sphWorld.blend = 1;   // 最初から overview 位置へ (アニメなし)
+        _sphWorld.customAnim = null;
+        if (typeof log === 'function') log('[sphOverview preset] prior=' + JSON.stringify({
+          snap: opts.snap, offaxis: opts.offaxis, forcedFace: opts.forcedFace,
+        }), 'ok');
+        return;
+      }
       if (!_sphWorld.active) { _sphWorld.mode = on ? 1 : 0; return; }
       // 連打対策: アニメ進行中は無視
       if (_sphWorld.pendingOverviewTimer) {
@@ -11337,6 +11381,10 @@
         if (typeof window.__setSceneMode === 'function') {
           window.__setSceneMode(m);
         }
+        // URL プリセット: sphere モード遷移完了のタイミングで apply を試行 (Q4=③)
+        if (m === 'sphere' && typeof window.__tryApplyUrlPreset === 'function') {
+          setTimeout(() => window.__tryApplyUrlPreset(), 50);   // _setSceneMode が完了する少し後
+        }
         // マスターパネルボタン見た目を同期
         const sphBtn = document.getElementById('m-mode-sphere');
         const plnBtn = document.getElementById('m-mode-plane');
@@ -11351,6 +11399,71 @@
           plnBtn.style.color = (m === 'plane') ? '#052e16' : 'white';
         }
       });
+
+      // ============================================================
+      // URL プリセット適用機構 (Q4=③ イベント駆動 + フラグ)
+      //   条件: sphere mode active + URL_PRESET に有効な指定あり + 未適用
+      //   実行内容:
+      //     1) __forcedSnapFace セット (face 面)
+      //     2) __syncObsSnapFaceButtons() で UI 同期
+      //     3) __setSphOverview('preset', {forcedFace, snap:true, offaxis:true}) で priorSnapState 注入 + overview ON
+      //     4) 1 回限り pointerdown リスナー (canvas) → overview OFF 発火 → 600ms アニメ → snap+offaxis 復元
+      //     5) fullscreen=1 の場合、1 回限り keydown Enter リスナー → requestFullscreen()
+      // ============================================================
+      let _urlPresetApplied = false;
+      window.__tryApplyUrlPreset = function() {
+        if (_urlPresetApplied) return;
+        if (typeof URL_PRESET === 'undefined' || !URL_PRESET) return;
+        if (!_sphWorld || !_sphWorld.active) return;
+        // どちらか指定なしなら適用不要
+        if (!URL_PRESET.snapFaceName && !URL_PRESET.overview && !URL_PRESET.fullscreen) {
+          _urlPresetApplied = true;   // noop
+          return;
+        }
+        _urlPresetApplied = true;
+        log('[URL preset] apply: snapFace=' + URL_PRESET.snapFaceLabel
+          + ' overview=' + URL_PRESET.overview + ' fullscreen=' + URL_PRESET.fullscreen, 'ok');
+        // 1. 強制 snap face セット + UI 同期
+        if (URL_PRESET.snapFaceName) {
+          window.__forcedSnapFace = URL_PRESET.snapFaceName;
+          if (typeof window.__syncObsSnapFaceButtons === 'function') {
+            try { window.__syncObsSnapFaceButtons(); } catch (_) {}
+          }
+        }
+        // 2. overview preset (priorSnapState 注入)
+        if (URL_PRESET.overview) {
+          window.__setSphOverview('preset', {
+            forcedFace: URL_PRESET.snapFaceName || null,
+            snap:    !!URL_PRESET.snapFaceName,
+            offaxis: !!URL_PRESET.snapFaceName,
+          });
+          // 1 回限り pointerdown → overview OFF トリガー
+          const canvas = (typeof renderer !== 'undefined' && renderer && renderer.domElement) ? renderer.domElement : null;
+          if (canvas) {
+            const onFirstClick = function(ev) {
+              canvas.removeEventListener('pointerdown', onFirstClick, true);
+              window.__urlOverviewLocked = false;   // ロック解除 (以降 styleConfig.sphOverview を尊重)
+              log('[URL preset] canvas click → overview OFF (snap 復帰)', 'ok');
+              if (typeof window.__setSphOverview === 'function') window.__setSphOverview(false);
+            };
+            canvas.addEventListener('pointerdown', onFirstClick, true);   // capture 段階で最初に拾う
+          }
+        }
+        // 3. Enter キー 全画面化 (1 回限り)
+        if (URL_PRESET.fullscreen) {
+          const onEnter = function(ev) {
+            if (ev.key !== 'Enter') return;
+            window.removeEventListener('keydown', onEnter, true);
+            const el = document.documentElement;
+            try {
+              if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+              else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+            } catch (_) {}
+            log('[URL preset] Enter 押下 → 全画面化', 'ok');
+          };
+          window.addEventListener('keydown', onEnter, true);
+        }
+      };
 
       // Landscape config (rock/grass/river 面積比率 + 河川パラメータ) を受信して反映
       socket.on('landscapeConfig', (data) => {
@@ -11379,7 +11492,8 @@
         if (typeof data.sphFov === 'number' && typeof window.__setSphFov === 'function') {
           window.__setSphFov(data.sphFov);
         }
-        if (typeof data.sphOverview === 'boolean' && typeof window.__setSphOverview === 'function') {
+        if (typeof data.sphOverview === 'boolean' && typeof window.__setSphOverview === 'function'
+            && !window.__urlOverviewLocked) {
           window.__setSphOverview(data.sphOverview);
         }
         if (typeof data.sphGrowth === 'number' && typeof window.__setSphGrowth === 'function') {
