@@ -1433,7 +1433,7 @@ function _spawnOneRandomTreeForSlot(slot) {
   //   閾値: cos(arc / R)。R=10 で arc=1m → cos(0.1) ≈ 0.995
   //   最大 10 回 retry。全部 fail したら spawn スキップ
   const _R = styleConfig.sphRadius || 10;
-  const _deadzoneArc = 3.0;
+  const _deadzoneArc = 2.0;
   const _deadzoneCosThresh = Math.cos(_deadzoneArc / _R);
   let rot = null;
   for (let tr = 0; tr < 10; tr++) {

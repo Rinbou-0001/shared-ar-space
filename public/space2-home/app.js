@@ -50,7 +50,9 @@ document.querySelector('#login').addEventListener('submit',e=>{
    }
  } catch(_) {}
  document.querySelector('#display-name').textContent=name;
- show('portal');
+ // サインイン直後に /space2/youtube へ自動遷移 (portal 画面は廃止)
+ //   emit の配達を保証するため 150ms 待機してから遷移
+ setTimeout(() => { location.href = '/space2/youtube'; }, 150);
 });
 // hash #portal 直接アクセス: 保存済み name があれば portal へ、なければ signin へ
 if(location.hash==='#portal'){

@@ -3531,9 +3531,9 @@
       const up = this._up;
       let slot = 0;
       const maxSlots = isRock ? this.ROCK_POOL : this.GRASS_POOL;
-      // Q2: 北極 (0,1,0) を中心とする球面弧 3m 半径内は spawn 不可 (視覚的に明確な "穴" を確保)
+      // Q2: 北極 (0,1,0) を中心とする球面弧 2m 半径内は spawn 不可
       //   cos(arc/R) = 閾値。sample.n.y >= この値なら deadzone 内
-      const SPAWN_DEADZONE_ARC = 3.0;
+      const SPAWN_DEADZONE_ARC = 2.0;
       const deadzoneCosThresh = Math.cos(SPAWN_DEADZONE_ARC / R);
       for (const idx of candidates) {
         if (slot >= maxSlots) break;
@@ -11009,6 +11009,24 @@
             if (p && typeof p.catch === 'function') p.catch(() => {});
           } catch (_) {}
         };
+        // autoplay unlock: observer 側でも発音可能にするため、最初のユーザジェスチャで
+        //   audio を silent 再生→即 pause してアンロック (以後の play() が許可される)
+        let _popUnlocked = false;
+        const _unlockPop = () => {
+          if (_popUnlocked) return;
+          _popUnlocked = true;
+          try {
+            const savedVol = au.volume;
+            au.volume = 0;
+            const p = au.play();
+            if (p && p.then) p.then(() => { au.pause(); au.currentTime = 0; au.volume = savedVol; }).catch(() => { au.volume = savedVol; });
+            else { au.pause(); au.currentTime = 0; au.volume = savedVol; }
+          } catch (_) {}
+          window.removeEventListener('pointerdown', _unlockPop, { capture: true });
+          window.removeEventListener('keydown', _unlockPop, { capture: true });
+        };
+        window.addEventListener('pointerdown', _unlockPop, { capture: true });
+        window.addEventListener('keydown', _unlockPop, { capture: true });
       } catch (_) { window.__playCommentPop = function(){}; }
     })();
 
@@ -11017,10 +11035,14 @@
       socket = io(cfg.socketUrl || undefined, { transports: ['websocket', 'polling'] });
 
 
+      // 接続直後の resync 期間: この期間内に受信した tree-spawn-sphere は
+      //   signInTime をローカルで Date.now() に上書き (案 A: 各観測者のリロード時刻に揃える)
+      window.__resyncWindowUntil = 0;
       socket.on('connect', () => {
         document.getElementById('conn-pill').classList.add('ok');
         document.getElementById('conn-text').textContent = '接続 OK';
         log('socket connected: ' + socket.id, 'ok');
+        window.__resyncWindowUntil = Date.now() + 3000;   // 接続後 3 秒間を resync 期間とみなす
       });
       socket.on('disconnect', () => {
         document.getElementById('conn-pill').classList.remove('ok');
@@ -11512,6 +11534,11 @@
             // 全クライアント: サーバー計算の絶対座標 + treeId を受信してプール配置
             if (data && data.kind === 'random') {
               log('[random-tree-recv] treeId=' + (data.treeId || '(none)'), 'ok');
+            }
+            // 案 A: 接続直後 3 秒の resync 期間中は signInTime をローカルで Date.now() に上書き
+            //   (リロード前の古い値を保持させず、観測者視点の "リロード時刻" に揃える)
+            if (data && window.__resyncWindowUntil && Date.now() < window.__resyncWindowUntil) {
+              data.signInTime = Date.now();
             }
             if (typeof window.__sphVideoTreeSpawn === 'function') window.__sphVideoTreeSpawn(data);
           } else if (act === 'tree-fade-out') {
