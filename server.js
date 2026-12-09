@@ -282,6 +282,21 @@ const styleConfig = {
   commentPopSound: false,       // /youtube コメント受信時の pop sound 再生 (観測者/マスター側で発音)
 };
 
+// 球体ワールド ランドスケープ設定 (rock / grass / river 領域の面積比率 + 河川パラメータ)
+//   seed: 24000 サンプル生成の決定論的 seed (起動時固定、全クライアント共通)
+//   rockPct/grassPct/riverPct: 0..100 (合計 ≤ 100、超過時は river 優先 → grass → rock の順でクリップ)
+//   riverY0: 緯度オフセット (-0.6..+0.6)、riverPhi0: 経度回転 (-π..+π)
+//   書込権: master + snap-panel ロールのみ
+const landscapeConfig = {
+  seed:      1,          // 固定値 (サーバ起動時決定)
+  rockPct:   20,
+  grassPct:  35,
+  riverPct:  10,
+  riverY0:   0,
+  riverPhi0: 0,
+};
+function _clampPct(v, lo, hi) { v = Number(v); if (!isFinite(v)) return 0; return Math.max(lo, Math.min(hi, v)); }
+
 io.on('connection', (socket) => {
   const color = randomColor();
   const me = {
@@ -339,6 +354,7 @@ io.on('connection', (socket) => {
   // 効果15 情報空間360 設定値を接続直後に配信
   socket.emit('info360Config', info360Config);
   socket.emit('styleConfig', styleConfig);
+  socket.emit('landscapeConfig', landscapeConfig);
   socket.emit('sceneMode', sceneMode);
   // 既存の動的 TreeVoxel を resync (新規接続時に全ツリーを個別送信)
   //   + 各 tree の comments / replies 履歴も個別に送信 (Q2-E=a)
@@ -1044,6 +1060,27 @@ io.on('connection', (socket) => {
     // コメント pop sound トグル (観測者/マスター側で発音)
     if (typeof data.commentPopSound === 'boolean') styleConfig.commentPopSound = data.commentPopSound;
     io.emit('styleConfig', styleConfig);
+  });
+
+  // ランドスケープ設定 (master / snap-panel 専用) — rock/grass/river 面積比率 + 河川パラメータ
+  socket.on('landscapeConfig', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const sender = users.get(socket.id);
+    if (!sender) return;
+    if (sender.role !== 'master' && sender.role !== 'snap-panel') return;
+    if (typeof data.rockPct   === 'number') landscapeConfig.rockPct   = _clampPct(data.rockPct, 0, 100);
+    if (typeof data.grassPct  === 'number') landscapeConfig.grassPct  = _clampPct(data.grassPct, 0, 100);
+    if (typeof data.riverPct  === 'number') landscapeConfig.riverPct  = _clampPct(data.riverPct, 0, 100);
+    if (typeof data.riverY0   === 'number') landscapeConfig.riverY0   = _clampPct(data.riverY0, -0.6, 0.6);
+    if (typeof data.riverPhi0 === 'number') landscapeConfig.riverPhi0 = _clampPct(data.riverPhi0, -Math.PI, Math.PI);
+    // 合計 > 100 の場合は river > grass > rock の優先順でクリップ
+    const total = landscapeConfig.rockPct + landscapeConfig.grassPct + landscapeConfig.riverPct;
+    if (total > 100) {
+      let over = total - 100;
+      const sub = (k) => { const d = Math.min(over, landscapeConfig[k]); landscapeConfig[k] -= d; over -= d; };
+      sub('rockPct'); sub('grassPct'); sub('riverPct');
+    }
+    io.emit('landscapeConfig', landscapeConfig);
   });
 
   // sceneMode 切替 (master / snap-panel 専用) — 'sphere' | 'plane'

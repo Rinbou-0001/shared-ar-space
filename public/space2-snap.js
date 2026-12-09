@@ -1108,6 +1108,100 @@
         sendCfg();
       });
     }
+    // ===== LANDSCAPE セクション (球体モード地形) =====
+    //   rock/grass/river %, river y0, river phi0 の 5 スライダー + preset/base ボタン
+    //   release (change) 時のみ emit (input で頻発する操作を抑制、仕様 D=スライダー操作中更新頻度制限)
+    const lsCfg = { rockPct: 20, grassPct: 35, riverPct: 10, riverY0: 0, riverPhi0: 0 };
+    const lsEl = {
+      rock:  document.getElementById('style-ls-rock'),
+      grass: document.getElementById('style-ls-grass'),
+      river: document.getElementById('style-ls-river'),
+      y0:    document.getElementById('style-ls-y0'),
+      phi0:  document.getElementById('style-ls-phi0'),
+      rockV:  document.getElementById('style-ls-rock-val'),
+      grassV: document.getElementById('style-ls-grass-val'),
+      riverV: document.getElementById('style-ls-river-val'),
+      y0V:    document.getElementById('style-ls-y0-val'),
+      phi0V:  document.getElementById('style-ls-phi0-val'),
+      remainder: document.getElementById('style-ls-remainder'),
+      preset: document.getElementById('style-ls-preset'),
+      base:   document.getElementById('style-ls-base'),
+    };
+    function _lsUpdateLabels() {
+      if (lsEl.rockV)  lsEl.rockV.textContent  = String(lsCfg.rockPct);
+      if (lsEl.grassV) lsEl.grassV.textContent = String(lsCfg.grassPct);
+      if (lsEl.riverV) lsEl.riverV.textContent = String(lsCfg.riverPct);
+      if (lsEl.y0V)    lsEl.y0V.textContent    = lsCfg.riverY0.toFixed(2);
+      if (lsEl.phi0V)  lsEl.phi0V.textContent  = lsCfg.riverPhi0.toFixed(2);
+      const rem = 100 - lsCfg.rockPct - lsCfg.grassPct - lsCfg.riverPct;
+      if (lsEl.remainder) lsEl.remainder.textContent = '残り ' + rem + '%';
+    }
+    function _lsEmit() {
+      if (!window.__i360Socket) return;
+      window.__i360Socket.emit('landscapeConfig', {
+        rockPct:   lsCfg.rockPct,
+        grassPct:  lsCfg.grassPct,
+        riverPct:  lsCfg.riverPct,
+        riverY0:   lsCfg.riverY0,
+        riverPhi0: lsCfg.riverPhi0,
+      });
+    }
+    function _lsBindPct(el, key) {
+      if (!el) return;
+      el.addEventListener('input', () => {
+        // ドラッグ中はラベルのみ即時更新、emit は change (release) まで保留
+        let v = Number(el.value);
+        // 排他的クリップ: 他 2 つの合計を越えないよう即時制限
+        const other1 = (key === 'rockPct' ? lsCfg.grassPct : lsCfg.rockPct);
+        const other2 = (key === 'riverPct' ? lsCfg.grassPct : lsCfg.riverPct);
+        const maxAllow = 100 - other1 - other2;
+        if (v > maxAllow) { v = maxAllow; el.value = String(v); }
+        lsCfg[key] = v;
+        _lsUpdateLabels();
+      });
+      el.addEventListener('change', _lsEmit);
+    }
+    _lsBindPct(lsEl.rock,  'rockPct');
+    _lsBindPct(lsEl.grass, 'grassPct');
+    _lsBindPct(lsEl.river, 'riverPct');
+    function _lsBindFloat(el, key) {
+      if (!el) return;
+      el.addEventListener('input', () => {
+        lsCfg[key] = Number(el.value);
+        _lsUpdateLabels();
+      });
+      el.addEventListener('change', _lsEmit);
+    }
+    _lsBindFloat(lsEl.y0,   'riverY0');
+    _lsBindFloat(lsEl.phi0, 'riverPhi0');
+    if (lsEl.preset) lsEl.preset.addEventListener('click', () => {
+      lsCfg.rockPct = 20; lsCfg.grassPct = 35; lsCfg.riverPct = 10;
+      if (lsEl.rock)  lsEl.rock.value  = '20';
+      if (lsEl.grass) lsEl.grass.value = '35';
+      if (lsEl.river) lsEl.river.value = '10';
+      _lsUpdateLabels(); _lsEmit();
+    });
+    if (lsEl.base) lsEl.base.addEventListener('click', () => {
+      lsCfg.rockPct = 0; lsCfg.grassPct = 0; lsCfg.riverPct = 0;
+      if (lsEl.rock)  lsEl.rock.value  = '0';
+      if (lsEl.grass) lsEl.grass.value = '0';
+      if (lsEl.river) lsEl.river.value = '0';
+      _lsUpdateLabels(); _lsEmit();
+    });
+    // サーバーから landscapeConfig 受信 → UI を同期 (他クライアントの操作反映)
+    if (window.__i360Socket) {
+      window.__i360Socket.on('landscapeConfig', (data) => {
+        if (!data || typeof data !== 'object') return;
+        if (typeof data.rockPct   === 'number') { lsCfg.rockPct   = data.rockPct;   if (lsEl.rock)  lsEl.rock.value  = String(data.rockPct); }
+        if (typeof data.grassPct  === 'number') { lsCfg.grassPct  = data.grassPct;  if (lsEl.grass) lsEl.grass.value = String(data.grassPct); }
+        if (typeof data.riverPct  === 'number') { lsCfg.riverPct  = data.riverPct;  if (lsEl.river) lsEl.river.value = String(data.riverPct); }
+        if (typeof data.riverY0   === 'number') { lsCfg.riverY0   = data.riverY0;   if (lsEl.y0)    lsEl.y0.value    = String(data.riverY0); }
+        if (typeof data.riverPhi0 === 'number') { lsCfg.riverPhi0 = data.riverPhi0; if (lsEl.phi0)  lsEl.phi0.value  = String(data.riverPhi0); }
+        _lsUpdateLabels();
+      });
+    }
+    _lsUpdateLabels();
+
     // サーバーから styleConfig 受信 → UI を同期
     if (window.__i360Socket) {
       window.__i360Socket.on('styleConfig', (data) => {

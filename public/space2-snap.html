@@ -224,6 +224,35 @@
         </label>
       </div>
     </details>
+    <details open style="margin-top:12px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">LANDSCAPE (球体モード地形)</summary>
+      <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
+        <label>岩肌 (rock) %</label>
+        <input id="style-ls-rock" type="range" min="0" max="100" value="20" style="width:100%;">
+        <span id="style-ls-rock-val" style="font-family:monospace; color:var(--muted);">20</span>
+        <label>草原 (grass) %</label>
+        <input id="style-ls-grass" type="range" min="0" max="100" value="35" style="width:100%;">
+        <span id="style-ls-grass-val" style="font-family:monospace; color:var(--muted);">35</span>
+        <label>川 (river) %</label>
+        <input id="style-ls-river" type="range" min="0" max="100" value="10" style="width:100%;">
+        <span id="style-ls-river-val" style="font-family:monospace; color:var(--muted);">10</span>
+        <label>河川 緯度 y₀</label>
+        <input id="style-ls-y0" type="range" min="-0.6" max="0.6" step="0.01" value="0" style="width:100%;">
+        <span id="style-ls-y0-val" style="font-family:monospace; color:var(--muted);">0.00</span>
+        <label>河川 経度 φ₀ (rad)</label>
+        <input id="style-ls-phi0" type="range" min="-3.14" max="3.14" step="0.01" value="0" style="width:100%;">
+        <span id="style-ls-phi0-val" style="font-family:monospace; color:var(--muted);">0.00</span>
+      </div>
+      <div style="margin-top:10px; display:flex; gap:8px;">
+        <button id="style-ls-preset" type="button" style="padding:4px 10px; background:var(--panel); color:var(--fg); border:1px solid var(--border); border-radius:3px; cursor:pointer;">初期配分 (20/35/10)</button>
+        <button id="style-ls-base" type="button" style="padding:4px 10px; background:var(--panel); color:var(--fg); border:1px solid var(--border); border-radius:3px; cursor:pointer;">地表のみ (0/0/0)</button>
+        <span id="style-ls-remainder" style="font-size:11px; color:var(--muted); align-self:center;">残り 35%</span>
+      </div>
+      <div style="margin-top:6px; font-size:10px; color:var(--muted);">
+        合計 ≤ 100% (超過時は river > grass > rock の優先順でクリップ)。<br>
+        スライダー release 時にサーバへ送信。
+      </div>
+    </details>
     <details style="border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
       <summary style="cursor:pointer; font-weight:600;">色 (将来拡張)</summary>
       <div style="margin-top:10px; font-size:11px; color:var(--muted);">色コントロールは未実装 — スライダー追加予定</div>

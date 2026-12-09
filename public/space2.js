@@ -2948,6 +2948,19 @@
         uPaintSeed:   { value: new Float32Array(SPH_PAINT_MAX) },
         uPaintOverrideEnabled: { value: 0 },                 // 0=既定色 / 1=全塗り共通色上書き
         uPaintOverrideColor:   { value: new THREE.Vector3() },
+        // ===== Landscape (SphericalLandscape_ThreeLayers 移植) =====
+        //   河川パラメータ (緯度オフセット + 経度回転) + 領域 threshold
+        //   base/rock/grass/water の 4 色を領域ごとに diffuseColor へ適用、
+        //   既存 Last-wins paint shader がその上に上塗りする構造
+        uLsY0:           { value: 0 },
+        uLsPhi0:         { value: 0 },
+        uLsRiverCutoff:  { value: 0 },    // riverScore < cutoff → water
+        uLsRockCutoff:   { value: 999 },  // rockScore >= cutoff → rock (超高値で OFF)
+        uLsGrassCutoff:  { value: 999 },  // rockScore >= cutoff (< rockCutoff) → grass
+        uLsColorBase:    { value: new THREE.Color(0x203747) },
+        uLsColorRock:    { value: new THREE.Color(0x354b5b) },
+        uLsColorGrass:   { value: new THREE.Color(0x304e5b) },
+        uLsColorWater:   { value: new THREE.Color(0x427d99) },
       };
       planetMat.userData.sphPaintUniforms = sphPaintUniforms;
       planetMat.onBeforeCompile = (shader) => {
@@ -2959,11 +2972,45 @@
         shader.uniforms.uPaintSeed   = sphPaintUniforms.uPaintSeed;
         shader.uniforms.uPaintOverrideEnabled = sphPaintUniforms.uPaintOverrideEnabled;
         shader.uniforms.uPaintOverrideColor   = sphPaintUniforms.uPaintOverrideColor;
+        // Landscape uniforms (region color injection → diffuseColor 前段で上書き)
+        shader.uniforms.uLsY0          = sphPaintUniforms.uLsY0;
+        shader.uniforms.uLsPhi0        = sphPaintUniforms.uLsPhi0;
+        shader.uniforms.uLsRiverCutoff = sphPaintUniforms.uLsRiverCutoff;
+        shader.uniforms.uLsRockCutoff  = sphPaintUniforms.uLsRockCutoff;
+        shader.uniforms.uLsGrassCutoff = sphPaintUniforms.uLsGrassCutoff;
+        shader.uniforms.uLsColorBase   = sphPaintUniforms.uLsColorBase;
+        shader.uniforms.uLsColorRock   = sphPaintUniforms.uLsColorRock;
+        shader.uniforms.uLsColorGrass  = sphPaintUniforms.uLsColorGrass;
+        shader.uniforms.uLsColorWater  = sphPaintUniforms.uLsColorWater;
+        // 領域色を color_fragment 段で diffuseColor へ注入 (以降の lighting / paint はそのまま動作)
+        //   uniform 宣言は fragment shader 先頭にプリペンド、置換は main 内部の文のみ
+        shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
+          '#include <color_fragment>\n' +
+          'vec3 _ls_n = normalize(vObjNormal_paint);\n' +
+          'float _ls_y = _ls_n.y - uLsY0;\n' +
+          'float _ls_lon = atan(_ls_n.z, _ls_n.x) + uLsPhi0;\n' +
+          'float _ls_rScore = abs(_ls_y - 0.28*sin(_ls_lon*3.0) - 0.12*cos(_ls_lon*5.0));\n' +
+          'float _ls_kScore = sin(_ls_n.x*13.0 + _ls_n.z*4.0) + cos(_ls_n.y*11.0 - _ls_n.z*7.0) + 0.4*sin(_ls_n.z*27.0);\n' +
+          'vec3 _ls_col = uLsColorBase;\n' +
+          'if (_ls_rScore <= uLsRiverCutoff)        _ls_col = uLsColorWater;\n' +
+          'else if (_ls_kScore >= uLsRockCutoff)    _ls_col = uLsColorRock;\n' +
+          'else if (_ls_kScore >= uLsGrassCutoff)   _ls_col = uLsColorGrass;\n' +
+          'diffuseColor.rgb = _ls_col;\n'
+        );
         shader.vertexShader = 'varying vec3 vObjNormal_paint;\n' + shader.vertexShader
           .replace('#include <begin_vertex>',
             '#include <begin_vertex>\nvObjNormal_paint = normalize(normal);');
         shader.fragmentShader =
           'varying vec3 vObjNormal_paint;\n' +
+          'uniform float uLsY0;\n' +
+          'uniform float uLsPhi0;\n' +
+          'uniform float uLsRiverCutoff;\n' +
+          'uniform float uLsRockCutoff;\n' +
+          'uniform float uLsGrassCutoff;\n' +
+          'uniform vec3 uLsColorBase;\n' +
+          'uniform vec3 uLsColorRock;\n' +
+          'uniform vec3 uLsColorGrass;\n' +
+          'uniform vec3 uLsColorWater;\n' +
           'uniform int uPaintCount;\n' +
           'uniform vec3 uPaintCenter[' + SPH_PAINT_MAX + '];\n' +
           'uniform vec3 uPaintColor[' + SPH_PAINT_MAX + '];\n' +
@@ -3112,7 +3159,7 @@
       sun.position.set(30, 50, 20);
       sun.name = 'sph-sun';
       scene.add(sun);
-      _sphWorld.pivot = pivot; _sphWorld.planet = planet; _sphWorld.grid = grid;
+      _sphWorld.pivot = pivot; _sphWorld.planet = planet; _sphWorld.planetMat = planetMat; _sphWorld.grid = grid;
       _sphWorld.hemi = hemi; _sphWorld.sun = sun;
       // Feature 3: 星空 (THREE.Points, 200 個、独立 phase、球面 r=50 上にランダム分布)
       //   球体モード ON 時のみ可視 (sph-* prefix で _sphIsOwn 対象 → scene 退避対象外)
@@ -3176,7 +3223,198 @@
       for (const { group, n } of _sphWorld.buildings) {
         group.position.copy(n).multiplyScalar(R);
       }
+      // Landscape: InstancedMesh の instance 位置を新 R に追従
+      if (_landscape && _landscape.initialized) _landscape.repositionForRadius();
     }
+
+    // ============================================================
+    // Landscape (SphericalLandscape_ThreeLayers 移植)
+    //   ・24000 サンプル (Fibonacci 螺旋、seed 決定論的) を初期化時 1 回生成
+    //   ・riverScore / rockScore は riverY0, riverPhi0 に依存するため config 適用毎に再計算
+    //   ・rock/grass InstancedMesh (最大 1334 / 8000) を初期化時に確保、以後 count + 行列更新のみ
+    //   ・Ground shader の uniform (uLsRiverCutoff, uLsRockCutoff, uLsGrassCutoff, uLsY0, uLsPhi0) を同期
+    // ============================================================
+    const _landscape = {
+      initialized: false,
+      N: 24000,
+      ROCK_STRIDE: 18,
+      GRASS_STRIDE: 3,
+      ROCK_POOL: 1334,
+      GRASS_POOL: 8000,
+      samples: [],              // [{ n:Vector3, i, riverScore, rockScore, hRock, hGrass, angY }]
+      rockCandidates: [],       // sample indices where i % 18 === 0
+      grassCandidates: [],      // sample indices where i % 3 === 0
+      rockPool: null,           // InstancedMesh
+      grassPool: null,
+      group: null,              // scene.add 対象の 'sph-landscape' Group
+      cfg: {                    // 現在の config (サーバ値を複製)
+        seed: 1, rockPct: 20, grassPct: 35, riverPct: 10, riverY0: 0, riverPhi0: 0,
+      },
+      _dummy: new THREE.Object3D(),
+      _up: new THREE.Vector3(0, 1, 0),
+    };
+    // 決定論的 pseudo-random (seed 付き)
+    _landscape._rand = function(i, seed) {
+      const x = Math.sin((i * 127.1 + seed * 311.7)) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    // 初期化: サンプル生成 + candidate index リスト + InstancedMesh pool 確保
+    _landscape.init = function() {
+      if (this.initialized) return;
+      const seed = this.cfg.seed;
+      const N = this.N;
+      for (let i = 0; i < N; i++) {
+        const y = 1 - 2 * (i + 0.5) / N;
+        const a = i * 2.399963;
+        const s = Math.sqrt(Math.max(0, 1 - y * y));
+        const n = new THREE.Vector3(s * Math.cos(a), y, s * Math.sin(a));
+        const aRnd = this._rand(i + 3, seed);
+        this.samples.push({
+          n, i,
+          riverScore: 0, rockScore: 0,
+          hRock:  0.22 + aRnd * 0.85,
+          hGrass: 0.10 + aRnd * 0.35,
+          angY: aRnd * 6.28,
+        });
+        if (i % this.ROCK_STRIDE === 0)  this.rockCandidates.push(i);
+        if (i % this.GRASS_STRIDE === 0) this.grassCandidates.push(i);
+      }
+      // InstancedMesh pool 確保
+      const rockGeo  = new THREE.IcosahedronGeometry(1, 0);
+      const grassGeo = new THREE.BoxGeometry(1, 1, 1);
+      const rockMat  = new THREE.MeshStandardMaterial({ color: 0x40586a, flatShading: true, roughness: 1 });
+      const grassMat = new THREE.MeshStandardMaterial({ color: 0x507784, roughness: 1 });
+      this.rockPool  = new THREE.InstancedMesh(rockGeo,  rockMat,  this.ROCK_POOL);
+      this.grassPool = new THREE.InstancedMesh(grassGeo, grassMat, this.GRASS_POOL);
+      this.rockPool.name  = 'sph-landscape-rock';
+      this.grassPool.name = 'sph-landscape-grass';
+      this.rockPool.count = 0;
+      this.grassPool.count = 0;
+      this.rockPool.frustumCulled = false;
+      this.grassPool.frustumCulled = false;
+      // Group (sph- prefix で _sphIsOwn 対象 → 球体モード外では非表示)
+      this.group = new THREE.Group();
+      this.group.name = 'sph-landscape';
+      this.group.add(this.rockPool);
+      this.group.add(this.grassPool);
+      this.group.visible = !!(_sphWorld && _sphWorld.active);
+      scene.add(this.group);
+      this.initialized = true;
+      // 初期 apply (サーバ値待ちだが、デフォルト seed/rockPct/grassPct/riverPct でレイアウト構築)
+      this.apply(this.cfg);
+      if (typeof log === 'function') log('[landscape] init N=' + N + ' rockPool=' + this.ROCK_POOL + ' grassPool=' + this.GRASS_POOL, 'ok');
+    };
+    // riverScore / rockScore の再計算 (y0/phi0 変動時のみ必要、効率のため分離)
+    _landscape._recomputeScores = function() {
+      const y0 = this.cfg.riverY0;
+      const phi0 = this.cfg.riverPhi0;
+      for (const s of this.samples) {
+        const n = s.n;
+        const yR = n.y - y0;
+        const lonR = Math.atan2(n.z, n.x) + phi0;
+        s.riverScore = Math.abs(yR - 0.28 * Math.sin(lonR * 3) - 0.12 * Math.cos(lonR * 5));
+        s.rockScore  = Math.sin(n.x * 13 + n.z * 4) + Math.cos(n.y * 11 - n.z * 7) + 0.4 * Math.sin(n.z * 27);
+      }
+    };
+    // apply: 全 config を適用 (shader uniform + instance 行列 pack)
+    _landscape.apply = function(cfg) {
+      if (!this.initialized) { Object.assign(this.cfg, cfg); return; }
+      const needsRecompute = (cfg.riverY0 !== this.cfg.riverY0) || (cfg.riverPhi0 !== this.cfg.riverPhi0)
+        || (this.samples.length && this.samples[0].riverScore === 0 && cfg.riverPct > 0);
+      Object.assign(this.cfg, cfg);
+      this._recomputeScores();
+      // threshold 計算
+      const N = this.N;
+      const nr = Math.round(N * this.cfg.rockPct / 100);
+      const ng = Math.round(N * this.cfg.grassPct / 100);
+      const nw = Math.round(N * this.cfg.riverPct / 100);
+      let riverCutoff = -1;
+      let rockCutoff  = 999;    // 誰も超えない閾値 = rock OFF
+      let grassCutoff = 999;    // 同上 = grass OFF
+      if (nw > 0) {
+        const sortedRiver = this.samples.slice().sort((a, b) => a.riverScore - b.riverScore);
+        riverCutoff = sortedRiver[nw - 1].riverScore;
+      }
+      if (nr > 0 || ng > 0) {
+        // river 域以外を rockScore 降順で選抜
+        const land = this.samples.filter((s) => s.riverScore > riverCutoff).sort((a, b) => b.rockScore - a.rockScore);
+        if (nr > 0 && nr - 1 < land.length) rockCutoff = land[nr - 1].rockScore;
+        if (ng > 0 && nr + ng - 1 < land.length) grassCutoff = land[nr + ng - 1].rockScore;
+        else if (ng > 0 && land.length > nr) grassCutoff = land[land.length - 1].rockScore - 1e-6;
+      }
+      // shader uniform 更新
+      const u = _sphWorld.planetMat && _sphWorld.planetMat.userData && _sphWorld.planetMat.userData.sphPaintUniforms;
+      if (u) {
+        u.uLsY0.value          = this.cfg.riverY0;
+        u.uLsPhi0.value        = this.cfg.riverPhi0;
+        u.uLsRiverCutoff.value = riverCutoff;
+        u.uLsRockCutoff.value  = rockCutoff;
+        u.uLsGrassCutoff.value = grassCutoff;
+      }
+      // Instance 行列 pack: rock
+      this._packInstances(this.rockPool, this.rockCandidates, true,  riverCutoff, rockCutoff, 999);
+      // Instance 行列 pack: grass (rockScore ∈ [grassCutoff, rockCutoff))
+      this._packInstances(this.grassPool, this.grassCandidates, false, riverCutoff, grassCutoff, rockCutoff);
+      if (typeof log === 'function') log('[landscape] apply rock=' + this.rockPool.count + '/' + this.ROCK_POOL
+        + ' grass=' + this.grassPool.count + '/' + this.GRASS_POOL
+        + ' thresholds riverC=' + riverCutoff.toFixed(3) + ' rockC=' + rockCutoff.toFixed(3) + ' grassC=' + grassCutoff.toFixed(3), 'ok');
+    };
+    // _packInstances: 候補配列からリージョン条件に合うものを先頭詰めで slot[0..count-1] に書き込み
+    //   isRock: true → scale/orient は rock、false → grass
+    //   領域条件: riverScore > riverCutoff (= 河川外) かつ rockScore ∈ [loCutoff, hiCutoff)
+    _landscape._packInstances = function(pool, candidates, isRock, riverCutoff, loCutoff, hiCutoff) {
+      const R = _sphWorld.R;
+      const d = this._dummy;
+      const up = this._up;
+      let slot = 0;
+      const maxSlots = isRock ? this.ROCK_POOL : this.GRASS_POOL;
+      for (const idx of candidates) {
+        if (slot >= maxSlots) break;
+        const s = this.samples[idx];
+        if (s.riverScore <= riverCutoff) continue;           // river 域は除外
+        if (s.rockScore < loCutoff || s.rockScore >= hiCutoff) continue;  // 領域 score 条件
+        const h = isRock ? s.hRock : s.hGrass;
+        d.quaternion.setFromUnitVectors(up, s.n);
+        d.rotateY(s.angY);
+        d.position.copy(s.n).multiplyScalar(R + h * (isRock ? 0.65 : 0.5));
+        if (isRock) d.scale.set(h * 1.25, h, h * 0.9);
+        else        d.scale.set(0.045, h, 0.045);
+        d.updateMatrix();
+        pool.setMatrixAt(slot, d.matrix);
+        slot++;
+      }
+      pool.count = slot;
+      pool.instanceMatrix.needsUpdate = true;
+    };
+    // R 変更時: instance の position のみ更新 (score / 候補集合は不変)
+    _landscape.repositionForRadius = function() {
+      if (!this.initialized) return;
+      // 現在 pack されている instance の順序を再現するため apply(this.cfg) を呼び直す
+      //   (pack 順序は candidates 順 + score 条件で決まり、R には非依存)
+      this.apply(this.cfg);
+    };
+    // Shader 用 clamp (サーバ受信 config のフォールバック)
+    _landscape.applyFromConfig = function(data) {
+      if (!data) return;
+      const cfg = { ...this.cfg };
+      if (typeof data.seed      === 'number') cfg.seed      = data.seed;
+      if (typeof data.rockPct   === 'number') cfg.rockPct   = Math.max(0, Math.min(100, data.rockPct));
+      if (typeof data.grassPct  === 'number') cfg.grassPct  = Math.max(0, Math.min(100, data.grassPct));
+      if (typeof data.riverPct  === 'number') cfg.riverPct  = Math.max(0, Math.min(100, data.riverPct));
+      if (typeof data.riverY0   === 'number') cfg.riverY0   = Math.max(-0.6, Math.min(0.6, data.riverY0));
+      if (typeof data.riverPhi0 === 'number') cfg.riverPhi0 = Math.max(-Math.PI, Math.min(Math.PI, data.riverPhi0));
+      this.apply(cfg);
+    };
+    // 可視性 (球体モード ON/OFF 連動)
+    _landscape.setVisible = function(on) {
+      if (!this.initialized) return;
+      if (this.group) this.group.visible = !!on;
+    };
+    // 初期化は _buildSphWorld 完了後に実行 (planetMat が必要)
+    try { _landscape.init(); } catch (e) {
+      if (typeof log === 'function') log('[landscape] init error: ' + (e && e.message), 'err');
+    }
+    window.__landscape = _landscape;   // デバッグ用
 
     // 木の成長度 / 分岐度 を全 30 本に反映 (debounce 200ms)
     let _sphTreeRebuildTimer = null;
@@ -3734,6 +3972,7 @@
         _sphWorld.pivot.visible = true;
         for (const { group } of _sphWorld.buildings) group.visible = true;
         if (_sphWorld.stars) _sphWorld.stars.visible = true;    // Feature 3: 星空 ON
+        if (_landscape && _landscape.setVisible) _landscape.setVisible(true);
         // wall-box: sphere 表面に配置 (北極、cube 底面が球面接地、中心 Y = R + 半辺) + Yaw 45°
         _wallBox.position.set(0, _sphWorld.R + WALLBOX_HALF, 0);
         _wallBox.quaternion.setFromEuler(new THREE.Euler(0, Math.PI / 4, 0, 'YXZ'));
@@ -3772,6 +4011,7 @@
         _sphWorld.pivot.visible = false;
         for (const { group } of _sphWorld.buildings) group.visible = false;
         if (_sphWorld.stars) _sphWorld.stars.visible = false;    // Feature 3: 星空 OFF
+        if (_landscape && _landscape.setVisible) _landscape.setVisible(false);
         // wall-box: 平面モードの初期位置 + 回転 (yaw=0) に戻す
         _wallBox.position.set(0, WALLBOX_HALF, 0);
         _wallBox.quaternion.identity();
@@ -11048,6 +11288,17 @@
           plnBtn.textContent = '平面モード (' + (m === 'plane' ? 'ON' : 'OFF') + ')';
           plnBtn.style.background = (m === 'plane') ? '#22c55e' : '#475569';
           plnBtn.style.color = (m === 'plane') ? '#052e16' : 'white';
+        }
+      });
+
+      // Landscape config (rock/grass/river 面積比率 + 河川パラメータ) を受信して反映
+      socket.on('landscapeConfig', (data) => {
+        try {
+          if (typeof _landscape !== 'undefined' && _landscape && _landscape.applyFromConfig) {
+            _landscape.applyFromConfig(data);
+          }
+        } catch (e) {
+          if (typeof log === 'function') log('[landscapeConfig recv] error: ' + (e && e.message), 'err');
         }
       });
 
