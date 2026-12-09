@@ -4058,6 +4058,7 @@
         }
         // パネル向き更新: viewerEye (= wall-box 中心 = 固定ワールド座標) を向く
         //   overview 中は非表示。fade-out 中の透明度は mesh.scale で間接表現。
+        //   viewerEye はプレーンオブジェクト {x,y,z} のため lookAt には数値 3 引数で渡す。
         if (t.state === 'fade-in' || t.state === 'active' || t.state === 'fade-out') {
           const overview = !!(_sphWorld && _sphWorld.mode === 1);
           const fadeK = (t.state === 'fade-out') ? Math.max(0, t.curScale) : 1;
@@ -4065,7 +4066,7 @@
             if (!pn || !pn.mesh) return;
             if (overview) { pn.mesh.visible = false; return; }
             if (pn.mesh.visible) {
-              pn.mesh.lookAt(viewerEye);
+              pn.mesh.lookAt(viewerEye.x, viewerEye.y, viewerEye.z);
               pn.mesh.scale.setScalar(Math.max(0.01, fadeK));
             }
           });
