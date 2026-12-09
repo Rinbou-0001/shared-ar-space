@@ -2770,18 +2770,27 @@
       active: false,
       level: 0.7,
       materials: new Set(),
+      exempted: new Set(),       // DIM 対象外 material (自動発生 Tree 用 — pulse が bright 過剰のため)
       _origHemi: 2.0,
       _origSun:  2.0,
       add(mat) { if (mat) this.materials.add(mat); },
+      setExempt(mat, on) {
+        if (!mat) return;
+        if (on) this.exempted.add(mat);
+        else    this.exempted.delete(mat);
+        // 即時適用: exempt 解除なら DIM 状態に追従、exempt 設定なら emissive OFF
+        this.applyToMaterial(mat);
+      },
       applyToMaterial(mat) {
         if (!mat) return;
-        if (this.active) {
+        const isExempt = this.exempted.has(mat);
+        if (this.active && !isExempt) {
           mat.emissive = mat.emissive || new THREE.Color(0);
           mat.emissive.copy(mat.color);     // 自色で発光 (強度 100%)
           mat.emissiveIntensity = 1.0;
         } else {
           if (mat.emissive) mat.emissive.setHex(0x000000);
-          mat.emissiveIntensity = 1.0;      // デフォルト値 (emissive が黒なので効果なし)
+          mat.emissiveIntensity = 1.0;
         }
         mat.needsUpdate = true;
       },
@@ -3079,6 +3088,8 @@
         pause: pulse ? pulse.pause : (() => {}),
         stop: pulse ? pulse.stop : (() => {}),
         setPulseOptions: pulse ? pulse.setOptions : (() => {}),
+        // DIM 制御用 material 露出 (slot.kind=='random' で emissive を強制 OFF する用)
+        material, leafMaterial,
         // Q2: /youtube 連動 API
         addComment, addReply, clearComments,
         getCommentCount, getReplyCount,
@@ -3756,6 +3767,13 @@
       slot.treeId = treeId;
       slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
       slot.kind = (data.kind === 'random') ? 'random' : 'yt';
+      // DIM: kind=random は pulse 常時 ON で過剰明度になるため DIM 対象外 (emissive OFF)
+      //      kind=yt は通常の DIM 挙動 (emissive=自色)
+      if (typeof _dimRegistry !== 'undefined' && _dimRegistry && slot.handle) {
+        const exempt = (slot.kind === 'random');
+        try { _dimRegistry.setExempt(slot.handle.material,     exempt); } catch (_) {}
+        try { _dimRegistry.setExempt(slot.handle.leafMaterial, exempt); } catch (_) {}
+      }
       // sphere paint: 位置 normal を記録。session 配列は空初期化 (新動画開始時に push される)
       if (slot.paint) {
         slot.paint.normal.copy(n);

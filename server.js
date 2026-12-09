@@ -292,7 +292,7 @@ const styleConfig = {
   sphBranching: 55,       // TreeVoxel 分岐度 (0..100)
   sphPaintColorOverride: null,  // 球面侵食塗りの共通色上書き (null = 既定 videoId ハッシュ色、整数 hex = 全塗り統一色)
   commentPopSound: false,       // /youtube コメント受信時の pop sound 再生 (観測者/マスター側で発音)
-  sphDimEnabled: false,         // 球体モード 全体照明低下 (TreeVoxel 以外) ON/OFF
+  sphDimEnabled: true,          // 球体モード 全体照明低下 (TreeVoxel 以外) ON/OFF — 標準 ON
   sphDimLevel:   0.7,           // 全体照明の係数 (0.0=真暗 / 1.0=通常)、ON 時に適用
   bgmVolume:     0.3,           // BGM 音量 (0..1、トグル ON 時の初期値)
 };
