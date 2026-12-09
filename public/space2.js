@@ -390,7 +390,22 @@
       try {
         win.addEventListener('keydown', (e) => {
           if (e.code !== 'Enter' && e.code !== 'NumpadEnter' && e.code !== 'Escape') return;
-          // 親 window の keydown handler (フルスクリーン解除等) に転送
+          // iframe 内の trusted event (isTrusted=true) で親 document の requestFullscreen を直接呼ぶ。
+          //   KeyboardEvent を dispatchEvent で再生成すると isTrusted=false となりユーザジェスチャ扱い
+          //   されず requestFullscreen が拒否されるため、転送より先に fullscreen を実行する。
+          //   INPUT/TEXTAREA にフォーカスがある場合はスキップ (フォーム入力中の誤発火を避ける)
+          if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+            const tag = e.target && e.target.tagName;
+            const isForm = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT');
+            if (!isForm && !document.fullscreenElement) {
+              try {
+                const el = document.documentElement;
+                if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+                else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+              } catch (_) {}
+            }
+          }
+          // 親 window の keydown handler (URL プリセット onEnter / Escape 解除等) に転送
           try {
             const ev = new KeyboardEvent('keydown', {
               code: e.code, key: e.key,
@@ -10065,11 +10080,20 @@
       emitObjectPose(selectedObject, true);
     }
     // space3: 移動機能は撤去。Escape で選択解除のみ。
+    //   + Enter で全画面化 (親 window フォーカス時の共通挙動、URL プリセット非依存)
     window.addEventListener('keydown', (e) => {
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
       if (e.code === 'Escape') {
         selectObject(null);
         e.preventDefault();
+      }
+      // Enter / NumpadEnter で全画面化 (trusted event = 親 window フォーカス時のみ受付)
+      if ((e.code === 'Enter' || e.code === 'NumpadEnter') && e.isTrusted && !document.fullscreenElement) {
+        try {
+          const el = document.documentElement;
+          if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+          else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+        } catch (_) {}
       }
     });
 
@@ -11593,20 +11617,8 @@
             canvas.addEventListener('pointerdown', onFirstClick, true);   // capture 段階で最初に拾う
           }
         }
-        // 3. Enter キー 全画面化 (1 回限り)
-        if (URL_PRESET.fullscreen) {
-          const onEnter = function(ev) {
-            if (ev.key !== 'Enter') return;
-            window.removeEventListener('keydown', onEnter, true);
-            const el = document.documentElement;
-            try {
-              if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
-              else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
-            } catch (_) {}
-            log('[URL preset] Enter 押下 → 全画面化', 'ok');
-          };
-          window.addEventListener('keydown', onEnter, true);
-        }
+        // 3. Enter キー 全画面化は共通挙動として常時 ON (親 window keydown ハンドラ + iframe 転送側で実装済)
+        //    URL_PRESET.fullscreen は旧仕様との互換性で残置、挙動は同じ (常時 ON)
       };
 
       // Landscape config (rock/grass/river 面積比率 + 河川パラメータ) を受信して反映
