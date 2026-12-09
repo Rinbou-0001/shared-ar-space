@@ -3568,7 +3568,10 @@
           const ctx = canvas.getContext('2d');
           const tex = new THREE.CanvasTexture(canvas);
           tex.anisotropy = 4;
-          const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+          const mat = new THREE.MeshBasicMaterial({
+            map: tex, transparent: true, side: THREE.DoubleSide,
+            depthWrite: false, depthTest: false,   // オクルージョン無視で常に最前面描画
+          });
           const geo = new THREE.PlaneGeometry(0.3, 0.08);
           const mesh = new THREE.Mesh(geo, mat);
           mesh.name = 'sph-vt-panel-' + kind + '-' + i;
