@@ -698,23 +698,25 @@
           log('youtube-enter emitted token=' + (userToken ? userToken.slice(0,8) : '-') + ' signInTime=' + signInTime);
         } catch (_) {}
         // 再生中の currentTime を周期的に emit (パネル #1 用)
-        //   このサイトはシミュレーション (real YT player ではない) のため、
-        //   playing=yes の累積秒をクライアント側カウンタで算出する。
-        //   vid 切替で 0 リセット。
+        //   /youtube-ui-study は iframe で埋め込まれているため、.sim-player は
+        //   iframe.contentDocument 内。input[type=range].value が現在秒を保持しているので直接読取る。
+        //   vid は URL hash (#watch/X / #shorts/X) から抽出 (既存 _extractVidFromHash 利用)。
         try {
           if (window.__ytTimeTimer) clearInterval(window.__ytTimeTimer);
-          window.__ytPlayCounter = { vid: null, elapsed: 0, lastT: performance.now() };
+          window.__ytPlayCounter = { vid: null, lastT: performance.now() };
           window.__ytTimeTimer = setInterval(() => {
             try {
-              const p = document.querySelector('.sim-player');
-              const vid = p ? (p.dataset.videoId || p.dataset.vid || '') : '';
-              const playing = p ? (p.dataset.playing === 'yes') : false;
-              const now = performance.now();
+              const idoc = iframe && iframe.contentDocument;
+              if (!idoc) return;
+              const p = idoc.querySelector('.sim-player');
+              // 現在秒 = input slider の value (秒単位)。playing でも非 playing でも値を送って UI 同期維持
+              const r = p ? p.querySelector('input[type="range"]') : null;
+              const ct = r ? Number(r.value) || 0 : 0;
+              const vid = _extractVidFromHash();
               const c = window.__ytPlayCounter;
-              if (c.vid !== vid) { c.vid = vid; c.elapsed = 0; }   // 動画切替で 0 リセット
-              if (playing) c.elapsed += Math.max(0, (now - c.lastT) / 1000);
-              c.lastT = now;
-              emitSiteAction({ action: 'yt-time', target: 'tick', currentTime: c.elapsed });
+              if (c.vid !== vid) c.vid = vid;   // 動画切替検知 (ログのみ)
+              c.lastT = performance.now();
+              emitSiteAction({ action: 'yt-time', target: 'tick', currentTime: ct });
             } catch (_) {}
           }, 1000);   // 1 秒周期
         } catch (_) {}
