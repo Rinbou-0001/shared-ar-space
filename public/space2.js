@@ -2926,6 +2926,10 @@
       };
     }
 
+    // Landscape モジュールを先行宣言 (TDZ 回避 — _sphApplyRadius 等から参照されるため)
+    //   実オブジェクトは _buildSphWorld 完了後に代入する
+    let _landscape = null;
+
     (function _buildSphWorld() {
       const pivot = new THREE.Group();
       pivot.name = 'sph-world-root';
@@ -3234,7 +3238,7 @@
     //   ・rock/grass InstancedMesh (最大 1334 / 8000) を初期化時に確保、以後 count + 行列更新のみ
     //   ・Ground shader の uniform (uLsRiverCutoff, uLsRockCutoff, uLsGrassCutoff, uLsY0, uLsPhi0) を同期
     // ============================================================
-    const _landscape = {
+    _landscape = {
       initialized: false,
       N: 24000,
       ROCK_STRIDE: 18,
