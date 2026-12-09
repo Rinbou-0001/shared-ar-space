@@ -704,22 +704,49 @@
         try {
           if (window.__ytTimeTimer) clearInterval(window.__ytTimeTimer);
           window.__ytPlayCounter = { vid: null, lastT: performance.now() };
+          window.__ytDebugTick = 0;
           window.__ytTimeTimer = setInterval(() => {
+            window.__ytDebugTick = (window.__ytDebugTick || 0) + 1;
+            // ===== 診断ログ (案 C): 各段階の到達可否と値を記録 =====
+            const dbg = { tick: window.__ytDebugTick };
             try {
-              const idoc = iframe && iframe.contentDocument;
-              if (!idoc) return;
+              dbg.hasIframe = !!iframe;
+              dbg.hasContentDoc = !!(iframe && iframe.contentDocument);
+              if (!dbg.hasContentDoc) {
+                console.log('[yt-time-debug]', dbg, 'SKIP: no iframe.contentDocument');
+                if (dbg.tick === 1 || dbg.tick === 5 || dbg.tick % 10 === 0) log('[yt-time-debug] ' + JSON.stringify(dbg) + ' SKIP: no contentDocument');
+                return;
+              }
+              const idoc = iframe.contentDocument;
               const p = idoc.querySelector('.sim-player');
-              // 現在秒 = input slider の value (秒単位)。playing でも非 playing でも値を送って UI 同期維持
+              dbg.hasSimPlayer = !!p;
               const r = p ? p.querySelector('input[type="range"]') : null;
+              dbg.hasInputRange = !!r;
               const ct = r ? Number(r.value) || 0 : 0;
+              dbg.currentTime = ct;
               const vid = _extractVidFromHash();
+              dbg.vid = vid || '(empty)';
               const c = window.__ytPlayCounter;
-              if (c.vid !== vid) c.vid = vid;   // 動画切替検知 (ログのみ)
+              if (c.vid !== vid) c.vid = vid;
               c.lastT = performance.now();
+              dbg.socketConnected = !!(socket && socket.connected);
+              dbg.willEmit = true;
               emitSiteAction({ action: 'yt-time', target: 'tick', currentTime: ct });
-            } catch (_) {}
+              dbg.emitOK = true;
+              console.log('[yt-time-debug]', dbg);
+              if (dbg.tick === 1 || dbg.tick === 5 || dbg.tick % 10 === 0) {
+                log('[yt-time-debug] ' + JSON.stringify(dbg));
+              }
+            } catch (err) {
+              dbg.error = (err && err.message) || String(err);
+              console.log('[yt-time-debug]', dbg, 'EXCEPTION');
+              log('[yt-time-debug] EXCEPTION ' + (err && err.message));
+            }
           }, 1000);   // 1 秒周期
-        } catch (_) {}
+          log('[yt-time-debug] setInterval started (1Hz)');
+        } catch (err) {
+          log('[yt-time-debug] setup failed: ' + (err && err.message));
+        }
       });
       socket.on('disconnect', () => {
         setStatus('切断');
