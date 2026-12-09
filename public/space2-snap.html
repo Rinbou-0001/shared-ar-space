@@ -254,6 +254,17 @@
       </div>
     </details>
     <details style="margin-top:12px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">BGM 音量</summary>
+      <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
+        <label>音量 (%)</label>
+        <input id="style-bgm-volume" type="range" min="0" max="100" value="30" style="width:100%;">
+        <span id="style-bgm-volume-val" style="font-family:monospace; color:var(--muted);">30</span>
+      </div>
+      <div style="margin-top:6px; font-size:10px; color:var(--muted);">
+        BGM の ON/OFF はオブザーバーパネルで切替 (リロード時は常に OFF)。
+      </div>
+    </details>
+    <details style="margin-top:12px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
       <summary style="cursor:pointer; font-weight:600;">DIM 効果 (全体照明低下 / TreeVoxel 明るさ保持)</summary>
       <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
         <label>Dim ON/OFF</label>

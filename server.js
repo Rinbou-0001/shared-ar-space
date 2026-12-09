@@ -294,6 +294,7 @@ const styleConfig = {
   commentPopSound: false,       // /youtube コメント受信時の pop sound 再生 (観測者/マスター側で発音)
   sphDimEnabled: false,         // 球体モード 全体照明低下 (TreeVoxel 以外) ON/OFF
   sphDimLevel:   0.7,           // 全体照明の係数 (0.0=真暗 / 1.0=通常)、ON 時に適用
+  bgmVolume:     0.3,           // BGM 音量 (0..1、トグル ON 時の初期値)
 };
 
 // 球体ワールド ランドスケープ設定 (rock / grass / river 領域の面積比率 + 河川パラメータ)
@@ -424,6 +425,7 @@ io.on('connection', (socket) => {
       nx: entry.nx, ny: entry.ny, nz: entry.nz,
       growth: entry.growth, branching: entry.branching,
       color: entry.color, kind: 'random',
+      signInTime: entry.signInTime || null,
     });
   }
   // 接続直後に space3 スプレー履歴をまとめて配信 (チャンク化して送信、新規接続者に塗りを同期)
@@ -939,6 +941,8 @@ io.on('connection', (socket) => {
             signInTime = userTokens.get(data.userToken).signInTime;
           }
         }
+        // Q3: signInTime が取得できない場合は spawn 時刻をフォールバックとして使用
+        if (!signInTime) signInTime = Date.now();
         activeTrees.set(socket.id, {
           treeId, nx: rot.nx, ny: rot.ny, nz: rot.nz, growth: 150, branching: 11,
           comments: [], replies: {},   // Q2: comment / reply 履歴
@@ -1104,6 +1108,7 @@ io.on('connection', (socket) => {
     if (typeof data.commentPopSound === 'boolean') styleConfig.commentPopSound = data.commentPopSound;
     if (typeof data.sphDimEnabled === 'boolean')   styleConfig.sphDimEnabled   = data.sphDimEnabled;
     if (typeof data.sphDimLevel   === 'number')    styleConfig.sphDimLevel     = Math.max(0, Math.min(1, data.sphDimLevel));
+    if (typeof data.bgmVolume     === 'number')    styleConfig.bgmVolume       = Math.max(0, Math.min(1, data.bgmVolume));
     io.emit('styleConfig', styleConfig);
   });
 
@@ -1414,20 +1419,35 @@ function _spawnOneRandomTreeForSlot(slot) {
     return false;
   }
   const u = candidates[Math.floor(Math.random() * candidates.length)];
-  const rot = rotateSpawnNormal(
-    u.x, u.y, u.z,
-    u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1,
-    { thetaMin: 30, thetaMax: 50, deltaHalf: 45 }   // ランダム TreeVoxel 専用: θ=30〜50° / Δ=±45°
-  );
+  // Spawn デッドゾーン: 北極 (0,1,0) を中心とする球面弧 1m 半径内は spawn 不可
+  //   閾値: cos(arc / R)。R=10 で arc=1m → cos(0.1) ≈ 0.995
+  //   最大 10 回 retry。全部 fail したら spawn スキップ
+  const _R = styleConfig.sphRadius || 10;
+  const _deadzoneArc = 1.0;
+  const _deadzoneCosThresh = Math.cos(_deadzoneArc / _R);
+  let rot = null;
+  for (let tr = 0; tr < 10; tr++) {
+    const r0 = rotateSpawnNormal(
+      u.x, u.y, u.z,
+      u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1,
+      { thetaMin: 30, thetaMax: 50, deltaHalf: 45 }
+    );
+    if (r0.ny < _deadzoneCosThresh) { rot = r0; break; }   // 北極から 1m 以上離れた
+  }
+  if (!rot) {
+    console.log('[rnd-tree] spawn skip: deadzone retry exhausted');
+    return false;
+  }
   randomTreeCounter++;
   const treeId = 'rnd-' + randomTreeCounter + '-' + Date.now().toString(36);
   const color = RANDOM_TREE_PALETTE[Math.floor(Math.random() * RANDOM_TREE_PALETTE.length)];
   const branching = 40 + Math.floor(Math.random() * 61);   // 40-100
   const lifespan = RANDOM_TREE_LIFE_MIN_MS + Math.random() * (RANDOM_TREE_LIFE_MAX_MS - RANDOM_TREE_LIFE_MIN_MS);
   const fadeAt = Date.now() + lifespan;
+  const signInTime = Date.now();   // Q3: 全 tree に signInTime を割当 (random は spawn 時刻)
   randomTrees.set(treeId, {
     fadeAt, nx: rot.nx, ny: rot.ny, nz: rot.nz,
-    growth: 150, branching, color,
+    growth: 150, branching, color, signInTime,
   });
   slot.treeId = treeId;
   console.log('[random-tree-emit] treeId=' + treeId);
@@ -1435,7 +1455,7 @@ function _spawnOneRandomTreeForSlot(slot) {
     clientId: 'server', site: 'server', action: 'tree-spawn-sphere',
     t: Date.now(), treeId,
     nx: rot.nx, ny: rot.ny, nz: rot.nz,
-    growth: 150, branching, color, kind: 'random',
+    growth: 150, branching, color, kind: 'random', signInTime,
   });
   console.log('[rnd-tree] spawn id=' + treeId + ' slot=' + randomTreeSlots.indexOf(slot) +
               ' color=#' + color.toString(16).padStart(6, '0') +

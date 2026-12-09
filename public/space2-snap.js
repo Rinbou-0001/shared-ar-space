@@ -1108,6 +1108,19 @@
         sendCfg();
       });
     }
+    // ===== BGM 音量 =====
+    const bgmVolEl = document.getElementById('style-bgm-volume');
+    const bgmVolVal = document.getElementById('style-bgm-volume-val');
+    if (bgmVolEl) {
+      bgmVolEl.addEventListener('input', () => {
+        if (bgmVolVal) bgmVolVal.textContent = bgmVolEl.value;
+      });
+      bgmVolEl.addEventListener('change', () => {
+        cfg.bgmVolume = Number(bgmVolEl.value) / 100;
+        sendCfg();
+      });
+    }
+
     // ===== DIM 効果 (全体照明低下 + TreeVoxel 明るさ保持) =====
     const dimEnEl = document.getElementById('style-sph-dim-enabled');
     const dimEnVal = document.getElementById('style-sph-dim-enabled-val');
@@ -1284,6 +1297,12 @@
           cfg.sphDimEnabled = data.sphDimEnabled;
           if (dimEnEl) dimEnEl.checked = data.sphDimEnabled;
           if (dimEnVal) dimEnVal.textContent = data.sphDimEnabled ? 'ON' : 'OFF';
+        }
+        if (typeof data.bgmVolume === 'number') {
+          cfg.bgmVolume = data.bgmVolume;
+          const pct = Math.round(data.bgmVolume * 100);
+          if (bgmVolEl) bgmVolEl.value = String(pct);
+          if (bgmVolVal) bgmVolVal.textContent = String(pct);
         }
         if (typeof data.sphDimLevel === 'number') {
           cfg.sphDimLevel = data.sphDimLevel;

@@ -2807,6 +2807,71 @@
       if (typeof opts.enabled === 'boolean') _dimRegistry.setActive(opts.enabled);
     };
 
+    // ============================================================
+    // BGM (background-sound.mp3 loop 再生 + obs-bgm-toggle)
+    //   ・HTMLAudioElement を 1 本保持、loop=true
+    //   ・リロード時は常に OFF から開始 (localStorage 永続化なし、サーバ同期なし)
+    //   ・音量は styleConfig.bgmVolume (デフォルト 0.3) から取得、STYLE スライダーで変更
+    //   ・autoplay ポリシー対策: ユーザジェスチャで初回 play() を呼ぶ必要あり
+    //   ・URL プリセット (snapFace+overview+fullscreen 共通起動) 時は自動 ON、Enter 押下時に play
+    // ============================================================
+    const _bgm = {
+      audio: null,
+      enabled: false,
+      volume: 0.3,
+      pendingAutoStart: false,   // URL プリセット時に true、Enter/クリック後に play
+      _init() {
+        if (this.audio) return;
+        const a = new Audio('/sounds/background-sound.mp3');
+        a.loop = true;
+        a.volume = this.volume;
+        a.preload = 'auto';
+        this.audio = a;
+      },
+      setVolume(v) {
+        this.volume = Math.max(0, Math.min(1, +v || 0));
+        if (this.audio) this.audio.volume = this.volume;
+      },
+      setEnabled(on) {
+        this.enabled = !!on;
+        this._init();
+        if (this.enabled) {
+          this.audio.volume = this.volume;
+          const pr = this.audio.play();
+          if (pr && pr.catch) pr.catch(() => {
+            // autoplay 拒否 → pendingAutoStart にして次のユーザジェスチャで再試行
+            this.pendingAutoStart = true;
+          });
+        } else {
+          try { this.audio.pause(); } catch (_) {}
+        }
+        // ボタン UI 更新
+        try {
+          const btn = document.getElementById('obs-bgm-toggle');
+          if (btn) {
+            btn.textContent = this.enabled ? 'BGM ON' : 'BGM OFF';
+            btn.style.background = this.enabled ? '#06b6d4' : '#475569';
+            btn.style.color      = this.enabled ? '#083344' : 'white';
+          }
+        } catch (_) {}
+      },
+      tryResume() {
+        // ユーザジェスチャハンドラから呼び出し: enabled でまだ play してない場合に再試行
+        if (this.enabled && this.audio && this.audio.paused) {
+          const pr = this.audio.play();
+          if (pr && pr.catch) pr.catch(() => {});
+          this.pendingAutoStart = false;
+        }
+      },
+    };
+    window.__bgm = _bgm;
+    // ユーザジェスチャで pendingAutoStart を解放 (window レベルで 1 回 attach)
+    try {
+      const _resumeHandler = () => _bgm.tryResume();
+      window.addEventListener('pointerdown', _resumeHandler, { capture: true });
+      window.addEventListener('keydown', _resumeHandler, { capture: true });
+    } catch (_) {}
+
     //   export を外し、createTree をローカル関数として埋込
     //   Procedural voxel tree: InstancedMesh で枝 + 葉を描画 (1 本 = 2 drawcall)
     //   options.wave 指定時は PulseWave を branch material に attach
@@ -3466,9 +3531,14 @@
       const up = this._up;
       let slot = 0;
       const maxSlots = isRock ? this.ROCK_POOL : this.GRASS_POOL;
+      // Q2: 北極 (0,1,0) を中心とする球面弧 1m 半径内は spawn 不可
+      //   cos(arc/R) = 閾値。sample.n.y >= この値なら deadzone 内
+      const SPAWN_DEADZONE_ARC = 1.0;
+      const deadzoneCosThresh = Math.cos(SPAWN_DEADZONE_ARC / R);
       for (const idx of candidates) {
         if (slot >= maxSlots) break;
         const s = this.samples[idx];
+        if (s.n.y >= deadzoneCosThresh) continue;            // 北極 deadzone 内は除外
         if (s.riverScore <= riverCutoff) continue;           // river 域は除外
         if (s.rockScore < loCutoff || s.rockScore >= hiCutoff) continue;  // 領域 score 条件
         const h = isRock ? s.hRock : s.hGrass;
@@ -3738,16 +3808,14 @@
         // tree 頂点付近: tree base + 法線方向 5.5m (概ね tree 高さ)
         const p = treeBase.clone().addScaledVector(n, 5.5);
         slot.panelSignIn.mesh.position.copy(p);
-        if (slot.signInTime) {
-          const d = new Date(slot.signInTime);
-          const hh = String(d.getHours()).padStart(2, '0');
-          const mm = String(d.getMinutes()).padStart(2, '0');
-          const ss = String(d.getSeconds()).padStart(2, '0');
-          slot.panelSignIn.draw(hh + ':' + mm + ':' + ss);
-          slot.panelSignIn.mesh.visible = true;
-        } else {
-          slot.panelSignIn.mesh.visible = false;
-        }
+        // Q3: signInTime が無い場合はクライアント側で現在時刻をフォールバック
+        //     (サーバ側でも Date.now() を注入するため、通常はサーバ時刻が入る)
+        const t = slot.signInTime || Date.now();
+        const d = new Date(t);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        slot.panelSignIn.draw(hh + ':' + mm);   // Q3-C: HH:MM 形式 (秒を除く)
+        slot.panelSignIn.mesh.visible = true;
       }
       // random: 即 pulse 起動 (Q7=b: 常時 pulse ON)
       if (slot.kind === 'random' && slot.handle && slot.handle.play) {
@@ -11619,6 +11687,13 @@
         }
         // 3. Enter キー 全画面化は共通挙動として常時 ON (親 window keydown ハンドラ + iframe 転送側で実装済)
         //    URL_PRESET.fullscreen は旧仕様との互換性で残置、挙動は同じ (常時 ON)
+        // 4. BGM 自動 ON (共通起動 = snapFace + overview + fullscreen 3 つ揃った URL)
+        if (URL_PRESET.snapFaceName && URL_PRESET.overview && URL_PRESET.fullscreen) {
+          if (typeof _bgm !== 'undefined' && _bgm) {
+            _bgm.setEnabled(true);
+            log('[URL preset] BGM 自動 ON (ユーザジェスチャで再生開始)', 'ok');
+          }
+        }
       };
 
       // Landscape config (rock/grass/river 面積比率 + 河川パラメータ) を受信して反映
@@ -11666,6 +11741,10 @@
         // コメント pop sound トグル同期 (観測者/マスター側で yt-comment 受信時に発音)
         if (typeof data.commentPopSound === 'boolean') {
           window.__commentPopSoundOn = data.commentPopSound;
+        }
+        // BGM 音量同期 (STYLE スライダー)
+        if (typeof data.bgmVolume === 'number' && typeof _bgm !== 'undefined' && _bgm) {
+          _bgm.setVolume(data.bgmVolume);
         }
         // Dim 効果 (全体照明低下 + TreeVoxel emissive) 同期
         if (typeof window.__setSphDim === 'function') {
@@ -13151,6 +13230,11 @@
       _bind('obs-snap-face-a-toggle', 'click', () => _toggleSnapFace('A'));
       _bind('obs-snap-face-f-toggle', 'click', () => _toggleSnapFace('F'));
       _syncObsSnapFaceButtons();
+
+      // BGM トグル (リロード時は常に OFF から開始、localStorage 永続化なし)
+      _bind('obs-bgm-toggle', 'click', () => {
+        if (typeof _bgm !== 'undefined' && _bgm) _bgm.setEnabled(!_bgm.enabled);
+      });
 
       // ========== FOV 入力 (Enter で適応) ==========
       //   camera.fov (vertical) を書き換え + apex-base 距離 d = H / (2 tan(fov/2)) を再計算。
