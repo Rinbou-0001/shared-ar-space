@@ -724,7 +724,13 @@
               dbg.hasInputRange = !!r;
               const ct = r ? Number(r.value) || 0 : 0;
               dbg.currentTime = ct;
-              const vid = _extractVidFromHash();
+              // vid 抽出をインライン化 (_extractVidFromHash は attachToIframe 内スコープのため参照不能)
+              let vid = '';
+              try {
+                const h = (idoc.defaultView && idoc.defaultView.location && idoc.defaultView.location.hash) || '';
+                const m = h.match(/#(?:watch|shorts)\/([^?&]+)/);
+                vid = m ? decodeURIComponent(m[1]) : '';
+              } catch (_) {}
               dbg.vid = vid || '(empty)';
               const c = window.__ytPlayCounter;
               if (c.vid !== vid) c.vid = vid;

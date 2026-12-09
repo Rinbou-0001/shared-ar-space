@@ -3712,7 +3712,8 @@
         // ripple 端付近: tree 位置 + 接線方向 2.6m + 法線方向 0.1m 上
         const p = treeBase.clone().addScaledVector(_tan, 2.6).addScaledVector(n, 0.10);
         slot.panelPlay.mesh.position.copy(p);
-        slot.panelPlay.mesh.visible = false;   // yt-time 受信で可視化
+        slot.panelPlay.mesh.visible = true;    // 全 tree で可視化 (tick で時刻を更新)
+        slot.panelPlay._lastSec = -1;          // 強制再描画
         slot.panelPlay.draw('+0:00');
       }
       if (slot.panelSignIn && slot.panelSignIn.mesh) {
@@ -4062,6 +4063,35 @@
         if (t.state === 'fade-in' || t.state === 'active' || t.state === 'fade-out') {
           const overview = !!(_sphWorld && _sphWorld.mode === 1);
           const fadeK = (t.state === 'fade-out') ? Math.max(0, t.curScale) : 1;
+          // ===== パネル #1 時刻更新 =====
+          //   第一優先: 既存の球面侵食塗り session (再生時間 accMs を保持) の値を利用
+          //   フォールバック: tree spawn 時刻からの経過秒 (= 仮時間、描画検証用)
+          //   1 秒毎に text 再描画 (canvas 更新コスト削減)
+          if (t.panelPlay && t.panelPlay.mesh) {
+            let secElapsed = null;
+            if (t.paint && t.paint.sessions && t.paint.sessions.length > 0) {
+              const sess = t.paint.sessions[t.paint.sessions.length - 1];
+              if (sess && sess.registered) {
+                let accMs = sess.localStartAcc || 0;
+                if (sess.playing) accMs += Math.max(0, Date.now() - sess.localStartT);
+                secElapsed = Math.floor(accMs / 1000);
+              }
+            }
+            if (secElapsed === null) {
+              // フォールバック: tree spawn からの経過秒 (random tree / 非再生 /youtube tree 向け)
+              secElapsed = Math.floor(performance.now() / 1000 - t.birthT);
+              if (secElapsed < 0) secElapsed = 0;
+            }
+            // 1 秒毎に text 再描画 (lastDrawnSec で throttle)
+            if (t.panelPlay._lastSec !== secElapsed) {
+              t.panelPlay._lastSec = secElapsed;
+              const mm = Math.floor(secElapsed / 60);
+              const ss = secElapsed % 60;
+              const txt = '+' + mm + ':' + String(ss).padStart(2, '0');
+              t.panelPlay.draw(txt);
+            }
+            t.panelPlay.mesh.visible = !overview;
+          }
           [t.panelPlay, t.panelSignIn].forEach((pn) => {
             if (!pn || !pn.mesh) return;
             if (overview) { pn.mesh.visible = false; return; }
