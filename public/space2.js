@@ -3984,7 +3984,7 @@
         // 球体モード初期視点: 北極 (0,1,0)、forward -Z、pitch 0
         _sphWorld.normal.set(0, 1, 0);
         _sphWorld.forward.set(0, 0, -1);
-        _sphWorld.pitch = 0;
+        _sphWorld.pitch = -25 * Math.PI / 180;    // 初期視点: -25° 下向き (球面地表を視野に収める)
         _sphWorld.mode = 0;
         _sphWorld.blend = 0;
         if (typeof log === 'function') log('[sceneMode] sphere ON (R=' + _sphWorld.R + ', fov=' + _sphWorld.fov + ')', 'ok');
