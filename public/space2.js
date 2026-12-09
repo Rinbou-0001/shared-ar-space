@@ -2722,6 +2722,54 @@
     }
 
     // ===== TreeVoxel (inline 移植、Claude参照/TreeVoxel.js) =====
+    // ============================================================
+    // Dim 効果 (全体照明低下 + TreeVoxel のみ emissive で明るさ保持)
+    //   ・enabled: true の時、_sphWorld.hemi.intensity / sun.intensity に dimLevel を乗じる
+    //   ・TreeVoxel (全 branch + leaf material) は emissive = 自色 / emissiveIntensity = 1.0 で自発光
+    //   ・enabled: false で全復元 (hemi/sun 原値 2.0、emissive = black)
+    //   ・新規生成される TreeVoxel にも active 状態を即時適用 (_createTree 内で applyToMaterial 呼出)
+    // ============================================================
+    const _dimRegistry = {
+      active: false,
+      level: 0.7,
+      materials: new Set(),
+      _origHemi: 2.0,
+      _origSun:  2.0,
+      add(mat) { if (mat) this.materials.add(mat); },
+      applyToMaterial(mat) {
+        if (!mat) return;
+        if (this.active) {
+          mat.emissive = mat.emissive || new THREE.Color(0);
+          mat.emissive.copy(mat.color);     // 自色で発光 (強度 100%)
+          mat.emissiveIntensity = 1.0;
+        } else {
+          if (mat.emissive) mat.emissive.setHex(0x000000);
+          mat.emissiveIntensity = 1.0;      // デフォルト値 (emissive が黒なので効果なし)
+        }
+        mat.needsUpdate = true;
+      },
+      _applyLighting() {
+        if (!_sphWorld || !_sphWorld.hemi || !_sphWorld.sun) return;
+        const k = this.active ? this.level : 1.0;
+        _sphWorld.hemi.intensity = this._origHemi * k;
+        _sphWorld.sun.intensity  = this._origSun  * k;
+      },
+      setLevel(lv) {
+        this.level = Math.max(0.0, Math.min(1.0, +lv || 0.7));
+        if (this.active) this._applyLighting();
+      },
+      setActive(on) {
+        this.active = !!on;
+        this._applyLighting();
+        for (const mat of this.materials) this.applyToMaterial(mat);
+      },
+    };
+    window.__setSphDim = function(opts) {
+      opts = opts || {};
+      if (typeof opts.level === 'number') _dimRegistry.setLevel(opts.level);
+      if (typeof opts.enabled === 'boolean') _dimRegistry.setActive(opts.enabled);
+    };
+
     //   export を外し、createTree をローカル関数として埋込
     //   Procedural voxel tree: InstancedMesh で枝 + 葉を描画 (1 本 = 2 drawcall)
     //   options.wave 指定時は PulseWave を branch material に attach
@@ -2736,6 +2784,15 @@
       const leafMaterial = new THREE.MeshStandardMaterial({ color: cfg.leafColor });
       const geometry = new THREE.BoxGeometry(1, 1, 1);
       const leafGeometry = new THREE.BoxGeometry(1, 1, 1);
+      // 明るさ保持対象として登録 (dim 効果の時 emissive = 自色で発光)
+      if (typeof _dimRegistry !== 'undefined' && _dimRegistry) {
+        _dimRegistry.add(material);
+        _dimRegistry.add(leafMaterial);
+        if (_dimRegistry.active) {
+          _dimRegistry.applyToMaterial(material);
+          _dimRegistry.applyToMaterial(leafMaterial);
+        }
+      }
       const dummy = new THREE.Object3D(), up = new THREE.Vector3(0, 1, 0);
       const clamp = (v, mn, mx) => Math.max(mn, Math.min(mx, v));
       const rand = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
@@ -11339,6 +11396,13 @@
         // コメント pop sound トグル同期 (観測者/マスター側で yt-comment 受信時に発音)
         if (typeof data.commentPopSound === 'boolean') {
           window.__commentPopSoundOn = data.commentPopSound;
+        }
+        // Dim 効果 (全体照明低下 + TreeVoxel emissive) 同期
+        if (typeof window.__setSphDim === 'function') {
+          const opts = {};
+          if (typeof data.sphDimLevel   === 'number')  opts.level   = data.sphDimLevel;
+          if (typeof data.sphDimEnabled === 'boolean') opts.enabled = data.sphDimEnabled;
+          if (opts.level !== undefined || opts.enabled !== undefined) window.__setSphDim(opts);
         }
       });
 

@@ -280,6 +280,8 @@ const styleConfig = {
   sphBranching: 55,       // TreeVoxel 分岐度 (0..100)
   sphPaintColorOverride: null,  // 球面侵食塗りの共通色上書き (null = 既定 videoId ハッシュ色、整数 hex = 全塗り統一色)
   commentPopSound: false,       // /youtube コメント受信時の pop sound 再生 (観測者/マスター側で発音)
+  sphDimEnabled: false,         // 球体モード 全体照明低下 (TreeVoxel 以外) ON/OFF
+  sphDimLevel:   0.7,           // 全体照明の係数 (0.0=真暗 / 1.0=通常)、ON 時に適用
 };
 
 // 球体ワールド ランドスケープ設定 (rock / grass / river 領域の面積比率 + 河川パラメータ)
@@ -1059,6 +1061,8 @@ io.on('connection', (socket) => {
     }
     // コメント pop sound トグル (観測者/マスター側で発音)
     if (typeof data.commentPopSound === 'boolean') styleConfig.commentPopSound = data.commentPopSound;
+    if (typeof data.sphDimEnabled === 'boolean')   styleConfig.sphDimEnabled   = data.sphDimEnabled;
+    if (typeof data.sphDimLevel   === 'number')    styleConfig.sphDimLevel     = Math.max(0, Math.min(1, data.sphDimLevel));
     io.emit('styleConfig', styleConfig);
   });
 

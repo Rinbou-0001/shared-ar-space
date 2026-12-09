@@ -253,6 +253,23 @@
         スライダー release 時にサーバへ送信。
       </div>
     </details>
+    <details style="margin-top:12px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">DIM 効果 (全体照明低下 / TreeVoxel 明るさ保持)</summary>
+      <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
+        <label>Dim ON/OFF</label>
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+          <input id="style-sph-dim-enabled" type="checkbox">
+          <span id="style-sph-dim-enabled-val" style="font-family:monospace; color:var(--muted);">OFF</span>
+        </label>
+        <span></span>
+        <label>照明レベル (%)</label>
+        <input id="style-sph-dim-level" type="range" min="0" max="100" value="70" style="width:100%;">
+        <span id="style-sph-dim-level-val" style="font-family:monospace; color:var(--muted);">70</span>
+      </div>
+      <div style="margin-top:6px; font-size:10px; color:var(--muted);">
+        ON 時: 全体照明が指定%に低下、TreeVoxel のみ emissive で元の明るさを維持。
+      </div>
+    </details>
     <details style="border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
       <summary style="cursor:pointer; font-weight:600;">色 (将来拡張)</summary>
       <div style="margin-top:10px; font-size:11px; color:var(--muted);">色コントロールは未実装 — スライダー追加予定</div>

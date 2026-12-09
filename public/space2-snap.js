@@ -1108,6 +1108,28 @@
         sendCfg();
       });
     }
+    // ===== DIM 効果 (全体照明低下 + TreeVoxel 明るさ保持) =====
+    const dimEnEl = document.getElementById('style-sph-dim-enabled');
+    const dimEnVal = document.getElementById('style-sph-dim-enabled-val');
+    const dimLvEl = document.getElementById('style-sph-dim-level');
+    const dimLvVal = document.getElementById('style-sph-dim-level-val');
+    if (dimEnEl) {
+      dimEnEl.addEventListener('change', () => {
+        cfg.sphDimEnabled = dimEnEl.checked;
+        if (dimEnVal) dimEnVal.textContent = dimEnEl.checked ? 'ON' : 'OFF';
+        sendCfg();
+      });
+    }
+    if (dimLvEl) {
+      dimLvEl.addEventListener('input', () => {
+        if (dimLvVal) dimLvVal.textContent = dimLvEl.value;
+      });
+      dimLvEl.addEventListener('change', () => {
+        cfg.sphDimLevel = Number(dimLvEl.value) / 100;   // 0..1
+        sendCfg();
+      });
+    }
+
     // ===== LANDSCAPE セクション (球体モード地形) =====
     //   rock/grass/river %, river y0, river phi0 の 5 スライダー + preset/base ボタン
     //   release (change) 時のみ emit (input で頻発する操作を抑制、仕様 D=スライダー操作中更新頻度制限)
@@ -1257,6 +1279,17 @@
           cfg.commentPopSound = data.commentPopSound;
           if (popSndEl) popSndEl.checked = data.commentPopSound;
           if (popSndVal) popSndVal.textContent = data.commentPopSound ? 'ON' : 'OFF';
+        }
+        if (typeof data.sphDimEnabled === 'boolean') {
+          cfg.sphDimEnabled = data.sphDimEnabled;
+          if (dimEnEl) dimEnEl.checked = data.sphDimEnabled;
+          if (dimEnVal) dimEnVal.textContent = data.sphDimEnabled ? 'ON' : 'OFF';
+        }
+        if (typeof data.sphDimLevel === 'number') {
+          cfg.sphDimLevel = data.sphDimLevel;
+          const pct = Math.round(data.sphDimLevel * 100);
+          if (dimLvEl) dimLvEl.value = String(pct);
+          if (dimLvVal) dimLvVal.textContent = String(pct);
         }
       });
     }
