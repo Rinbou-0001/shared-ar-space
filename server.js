@@ -924,9 +924,11 @@ io.on('connection', (socket) => {
         // ランダム 1 クライアントを選択 (全視界エリア総合の代わりに、繰り返しでカバレッジ実現)
         const u = candidates[Math.floor(Math.random() * candidates.length)];
         // 視線方向 (quaternion) を含めてスポーン位置を計算 — tree はユーザの視界前方に生える
+        //   動画再生 Tree: θ=20〜30° / Δ=±20° (近めに配置)
         const rot = rotateSpawnNormal(
           u.x, u.y, u.z,
-          u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1
+          u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1,
+          { thetaMin: 20, thetaMax: 30, deltaHalf: 20 }
         );
         treeIdCounter++;
         const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
@@ -1440,7 +1442,7 @@ function _spawnOneRandomTreeForSlot(slot) {
     const r0 = rotateSpawnNormal(
       u.x, u.y, u.z,
       u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1,
-      { thetaMin: 30, thetaMax: 50, deltaHalf: 45 }
+      { thetaMin: 35, thetaMax: 50, deltaHalf: 45 }
     );
     if (r0.ny < _deadzoneCosThresh) { rot = r0; break; }   // 北極から 1m 以上離れた
   }

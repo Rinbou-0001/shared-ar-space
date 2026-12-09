@@ -801,6 +801,17 @@
 
   // ==== 初期化 ====
   function init() {
+    // ブラウザリロード検知 → /space2/home へリダイレクト (socket 切断 + 初期化中断)
+    //   PerformanceNavigationTiming.type === 'reload' が立っていればリロード由来
+    try {
+      const navEntries = performance.getEntriesByType('navigation');
+      if (navEntries.length > 0 && navEntries[0].type === 'reload') {
+        log('[reload-detect] /youtube reload → /space2/home へ遷移');
+        try { if (typeof socket !== 'undefined' && socket && socket.disconnect) socket.disconnect(); } catch (_) {}
+        location.href = '/space2/home';
+        return;
+      }
+    } catch (_) {}
     initSocket();
     // iframe load 毎に attach (navigate 跨ぎ対応)
     iframe.addEventListener('load', () => {
