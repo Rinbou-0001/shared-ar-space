@@ -3543,9 +3543,9 @@
       let slot = 0;
       const maxSlots = isRock ? this.ROCK_POOL : this.GRASS_POOL;
       // Q2: 北極 (0,1,0) を中心とする球面弧内は spawn 不可
-      //   rock: 3m、grass: 2m (rock のみ広めに除外)
+      //   rock: 5m、grass: 2m (rock のみ広めに除外)
       //   cos(arc/R) = 閾値。sample.n.y >= この値なら deadzone 内
-      const SPAWN_DEADZONE_ARC = isRock ? 3.0 : 2.0;
+      const SPAWN_DEADZONE_ARC = isRock ? 5.0 : 2.0;
       const deadzoneCosThresh = Math.cos(SPAWN_DEADZONE_ARC / R);
       for (const idx of candidates) {
         if (slot >= maxSlots) break;
