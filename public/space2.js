@@ -2163,7 +2163,10 @@
         },
         transparent: true,
         depthWrite: false,
-        depthTest: false,          // Q1 案 B: 下地と混色せず常に上から重ねる (深度判定を無効化)
+        depthTest: true,           // 案 B: 地形の depth と比較しつつ、polygonOffset で手前に押し出して Z-fighting を回避
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
         side: THREE.DoubleSide,
         vertexShader: [
           'varying vec2 vLocal;',
@@ -3896,11 +3899,8 @@
         slot.panelSignIn.draw(hh + ':' + mm);   // Q3-C: HH:MM 形式 (秒を除く)
         slot.panelSignIn.mesh.visible = true;
       }
-      // random: 即 pulse 起動 (Q7=b: 常時 pulse ON)
-      if (slot.kind === 'random' && slot.handle && slot.handle.play) {
-        try { slot.handle.stop(); slot.handle.play(); } catch (_) {}
-        if (slot.ripple && slot.ripple.material) slot.ripple.material.uniforms.uTime.value = 0;
-      }
+      // random: pulse 機能を削除 (ユーザ指定: 自動発生 Tree はパルス無し)
+      //   handle.play は呼ばず、ripple uTime もリセットしない
       if (typeof log === 'function') log('[sph-vt] spawn id=' + (treeId||'(none)') + ' vid=' + (slot.videoId||'(none)') + ' @(' + n.x.toFixed(2) + ',' + n.y.toFixed(2) + ',' + n.z.toFixed(2) + ') growth=' + growth + ' branching=' + branching, 'ok');
     };
 
