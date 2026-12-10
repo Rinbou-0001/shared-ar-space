@@ -2770,27 +2770,46 @@
       active: false,
       level: 0.7,
       materials: new Set(),
-      exempted: new Set(),       // DIM 対象外 material (自動発生 Tree 用 — pulse が bright 過剰のため)
+      exempted: new Set(),       // DIM 対象外 material (保持、必要時のみ使用)
+      // Landscape Ripple 統合: Tree kind 別 emissive 強度 + 照明倍率 (gain)
+      //   仕様: em 固定=.50 / 動画=.35 / random=.50
+      //         gain 固定=.80 / 動画=1.05 / random=.80
+      //   gain は material.userData.treeGain.value に反映 → shader hook (_attachTreeGainHook) が最終出力を乗算
+      _kindEm: new WeakMap(),    // material → kind 文字列 ('fixed'|'yt'|'random')
+      _emByKind:   { fixed: 0.50, yt: 0.35, random: 0.50 },
+      _gainByKind: { fixed: 0.80, yt: 1.05, random: 0.80 },
       _origHemi: 2.0,
       _origSun:  2.0,
       add(mat) { if (mat) this.materials.add(mat); },
+      // Tree 種別を material に紐付け: spawn 時 / kind 切替時に呼ぶ
+      setKind(mat, kind) {
+        if (!mat) return;
+        this._kindEm.set(mat, kind);
+        this.applyToMaterial(mat);
+      },
       setExempt(mat, on) {
         if (!mat) return;
         if (on) this.exempted.add(mat);
         else    this.exempted.delete(mat);
-        // 即時適用: exempt 解除なら DIM 状態に追従、exempt 設定なら emissive OFF
         this.applyToMaterial(mat);
       },
       applyToMaterial(mat) {
         if (!mat) return;
         const isExempt = this.exempted.has(mat);
+        const kind = this._kindEm.get(mat) || 'fixed';
         if (this.active && !isExempt) {
           mat.emissive = mat.emissive || new THREE.Color(0);
-          mat.emissive.copy(mat.color);     // 自色で発光 (強度 100%)
-          mat.emissiveIntensity = 1.0;
+          mat.emissive.copy(mat.color);
+          mat.emissiveIntensity = (this._emByKind[kind] != null) ? this._emByKind[kind] : 0.50;
         } else {
           if (mat.emissive) mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 1.0;
+        }
+        // 照明倍率 (gain): DIM ON 時のみ kind 別適用、OFF 時は 1.0
+        if (mat.userData && mat.userData.treeGain) {
+          mat.userData.treeGain.value = (this.active && !isExempt)
+            ? (this._gainByKind[kind] != null ? this._gainByKind[kind] : 1.0)
+            : 1.0;
         }
         mat.needsUpdate = true;
       },
@@ -2895,6 +2914,28 @@
       const leafMaterial = new THREE.MeshStandardMaterial({ color: cfg.leafColor });
       const geometry = new THREE.BoxGeometry(1, 1, 1);
       const leafGeometry = new THREE.BoxGeometry(1, 1, 1);
+      // Landscape Ripple 統合: Tree kind 別「照明倍率 (gain)」shader hook
+      //   uTreeGain uniform で最終 gl_FragColor.rgb を乗算 (lit output 全体をスケール)
+      //   既存 PulseWave の onBeforeCompile と連結 (破壊せず、後段で適用)
+      function _attachTreeGainHook(mat) {
+        const prevOnBeforeCompile = mat.onBeforeCompile;
+        const prevKey = mat.customProgramCacheKey;
+        mat.userData.treeGain = { value: 1.0 };
+        mat.onBeforeCompile = function(shader, renderer) {
+          if (prevOnBeforeCompile) prevOnBeforeCompile.call(this, shader, renderer);
+          shader.uniforms.uTreeGain = mat.userData.treeGain;
+          shader.fragmentShader = 'uniform float uTreeGain;\n' + shader.fragmentShader;
+          const chunk = shader.fragmentShader.includes('#include <opaque_fragment>')
+            ? '#include <opaque_fragment>' : '#include <output_fragment>';
+          shader.fragmentShader = shader.fragmentShader.replace(chunk, chunk + '\ngl_FragColor.rgb *= uTreeGain;');
+        };
+        mat.customProgramCacheKey = function() {
+          return (prevKey ? prevKey.call(this) : '') + '|tree-gain-v1';
+        };
+        mat.needsUpdate = true;
+      }
+      _attachTreeGainHook(material);
+      _attachTreeGainHook(leafMaterial);
       // 明るさ保持対象として登録 (dim 効果の時 emissive = 自色で発光)
       if (typeof _dimRegistry !== 'undefined' && _dimRegistry) {
         _dimRegistry.add(material);
@@ -3324,6 +3365,11 @@
         treeGroup.quaternion.setFromUnitVectors(up, n);
         scene.add(treeGroup);
         _sphWorld.buildings.push({ handle: tree, group: treeGroup, n: n });
+        // Landscape Ripple 統合: 固定 Tree は kind='fixed' として DIM registry に登録 (em=0.50)
+        if (typeof _dimRegistry !== 'undefined' && _dimRegistry) {
+          try { _dimRegistry.setKind(tree.material,     'fixed'); } catch (_) {}
+          try { _dimRegistry.setKind(tree.leafMaterial, 'fixed'); } catch (_) {}
+        }
       }
       // 専用光源
       const hemi = new THREE.HemisphereLight(0xd9f5ff, 0x243344, 0);
@@ -3458,6 +3504,19 @@
       const grassGeo = new THREE.BoxGeometry(1, 1, 1);
       const rockMat  = new THREE.MeshStandardMaterial({ color: 0x40586a, flatShading: true, roughness: 1 });
       const grassMat = new THREE.MeshStandardMaterial({ color: 0x507784, roughness: 1 });
+      // Landscape Ripple: 動画 Tree の ripple に連動して草/岩を円形発光させる GPU モジュールを attach
+      //   (既存の onBeforeCompile = landscape color 注入 と連結、破壊しない)
+      //   strength uniform (intensity 1.0) を保持 → STYLE から変更可能
+      if (typeof window.createLandscapeRipple === 'function') {
+        try {
+          if (!window.__landscapeRipple) window.__landscapeRipple = window.createLandscapeRipple(THREE, 8);
+          this._lr = window.__landscapeRipple;
+          this._lrRockStrength  = this._lr.attach(rockMat,  1.0);
+          this._lrGrassStrength = this._lr.attach(grassMat, 1.0);
+        } catch (e) {
+          if (typeof log === 'function') log('[landscape-ripple] attach err: ' + (e && e.message), 'err');
+        }
+      }
       this.rockPool  = new THREE.InstancedMesh(rockGeo,  rockMat,  this.ROCK_POOL);
       this.grassPool = new THREE.InstancedMesh(grassGeo, grassMat, this.GRASS_POOL);
       this.rockPool.name  = 'sph-landscape-rock';
@@ -3646,8 +3705,8 @@
         // Feature 4: tree 下部の ripple (半径 3m、球面投影モード = 輪が球面に沿って広がる)
         //   sphereR を渡すと vertex shader が球面上に射影 + fragment で連続輪 (グリッド解除)
         const ripple = _createRippleRing({
-          maxRadius: 3, speed: 5, width: 0.3, color: 0xa8d8ff,
-          interval: 1.14,          // Q1: Pulse 周期 (speed=2.6) に合わせる: 1 / (0.3375 * 2.6) ≈ 1.14s
+          maxRadius: 3, speed: 2, width: 0.6, color: 0xa8d8ff,
+          interval: 1.65,          // Landscape Ripple 統合: max(1.14, 3/2+0.15)=1.65s で波の重複防止
           sphereR: _sphWorld.R,    // 球体半径を渡す → 球面投影モード有効化
         });
         ripple.mesh.name = 'sph-vt-ripple-' + i;
@@ -3768,12 +3827,13 @@
       slot.treeId = treeId;
       slot.videoId = (typeof data.videoId === 'string') ? data.videoId : null;
       slot.kind = (data.kind === 'random') ? 'random' : 'yt';
-      // DIM: kind=random は pulse 常時 ON で過剰明度になるため DIM 対象外 (emissive OFF)
-      //      kind=yt は通常の DIM 挙動 (emissive=自色)
+      // Landscape Ripple 統合 (Q4=①, Q8): kind 別 emissive を設定。random exempt 解除。
+      //   仕様 em: 固定=.50 / 動画=.35 / random=.50 (ここでは yt or random を設定、固定 tree は別経路)
       if (typeof _dimRegistry !== 'undefined' && _dimRegistry && slot.handle) {
-        const exempt = (slot.kind === 'random');
-        try { _dimRegistry.setExempt(slot.handle.material,     exempt); } catch (_) {}
-        try { _dimRegistry.setExempt(slot.handle.leafMaterial, exempt); } catch (_) {}
+        try { _dimRegistry.setExempt(slot.handle.material,     false); } catch (_) {}
+        try { _dimRegistry.setExempt(slot.handle.leafMaterial, false); } catch (_) {}
+        try { _dimRegistry.setKind(slot.handle.material,     slot.kind); } catch (_) {}
+        try { _dimRegistry.setKind(slot.handle.leafMaterial, slot.kind); } catch (_) {}
       }
       // sphere paint: 位置 normal を記録。session 配列は空初期化 (新動画開始時に push される)
       if (slot.paint) {
@@ -3894,12 +3954,27 @@
 
     // Pulse の時刻進行 (全動的 tree に dt を渡す) + ripple も同時 update
     window.__sphVideoTreePulseTick = function(dt) {
-      if (window.__sceneMode !== 'sphere') return;
+      if (window.__sceneMode !== 'sphere') {
+        // sphere モード外では ripple sync リセット (草/岩発光を停止)
+        if (_landscape && _landscape._lr) { try { _landscape._lr.sync([]); } catch (_) {} }
+        return;
+      }
       for (const t of _sphVideoTrees) {
         if (t.state === 'free') continue;
         if (t.handle && t.handle.update) t.handle.update(dt);
         // Feature 4: ripple の時刻進行 (visible な場合のみ)
         if (t.ripple && t.ripple.mesh && t.ripple.mesh.visible) t.ripple.update(dt);
+      }
+      // Landscape Ripple: 動画 Tree (yt kind) の active ripple を sync → 草/岩が同心円で発光
+      //   random tree は spec により対象外 (grass/rock glow は動画連動のみ)
+      if (_landscape && _landscape._lr) {
+        try {
+          const actives = _sphVideoTrees.filter((t) =>
+            t.state !== 'free' && t.kind !== 'random' &&
+            t.ripple && t.ripple.mesh && t.ripple.mesh.visible
+          ).map((t) => t.ripple);
+          _landscape._lr.sync(actives);
+        } catch (_) {}
       }
     };
 
@@ -4655,9 +4730,11 @@
     const RADIAL_MAX_RADIUS  = 60;     // m (pulse の最大到達距離)
     const RADIAL_PULSE_LIFETIME = RADIAL_MAX_RADIUS / RADIAL_WAVE_SPEED; // = 12s
     const RADIAL_PULSE_COUNT = 8;      // 同時 pulse 上限
+    // Landscape Ripple 統合 8 色パレット (Pulse + ripple + 草岩発光 共通、sphere paint は別パレット維持)
+    //   Electric Blue, Violet, Magenta, Coral Red, Amber, Lime Green, Emerald, Deep Ocean
     const RADIAL_COLOR_PRESETS = [
-      0x22d3ee, 0xf472b6, 0xa78bfa, 0xfacc15, 0x4ade80,
-      0xf97316, 0x60a5fa, 0xef4444, 0xec4899, 0x14b8a6,
+      0x254BFF, 0x8755FF, 0xF52DBB, 0xFF5148,
+      0xFFB52E, 0xB5EF32, 0x00E58C, 0x004C91,
     ];
     // 球面侵食塗り専用パレット (235 上限、Pulse と同じ hash index で色相家族対応)
     //   idx 対応: 0=cyan 1=pink 2=violet 3=yellow 4=green 5=orange 6=blue 7=red 8=magenta 9=teal
