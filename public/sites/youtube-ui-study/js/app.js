@@ -6,7 +6,9 @@
  const lib=[["library","▣"],["history","◷"],["playlist","▧"],["liked","♡"]];
  const mobile=()=>matchMedia("(max-width:760px)").matches;
  // videoId → ウェーブ色 (space2.js の __radialColorFromVideoId と同じ hash + 同じ RADIAL_COLOR_PRESETS パレット)
- const WAVE_PRESETS=['#22d3ee','#f472b6','#a78bfa','#facc15','#4ade80','#f97316','#60a5fa','#ef4444','#ec4899','#14b8a6'];
+ // Landscape Ripple 統合 8 色パレット (space2.js RADIAL_COLOR_PRESETS と同期)
+ //   Electric Blue, Violet, Magenta, Coral Red, Amber, Lime Green, Emerald, Deep Ocean
+ const WAVE_PRESETS=['#254BFF','#8755FF','#F52DBB','#FF5148','#FFB52E','#B5EF32','#00E58C','#004C91'];
  function _waveIdx(id){let h=0;id=String(id||'');for(let i=0;i<id.length;i++){h=((h<<5)-h)+id.charCodeAt(i);h|=0;}return Math.abs(h)%WAVE_PRESETS.length;}
  function waveColor(id){return WAVE_PRESETS[_waveIdx(id)];}
  function waveColorDark(id){const h=WAVE_PRESETS[_waveIdx(id)].slice(1);const r=parseInt(h.slice(0,2),16),g=parseInt(h.slice(2,4),16),b=parseInt(h.slice(4,6),16);return '#'+[r,g,b].map(c=>Math.round(c*0.22).toString(16).padStart(2,'0')).join('');}

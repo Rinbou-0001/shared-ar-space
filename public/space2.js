@@ -3705,8 +3705,8 @@
         // Feature 4: tree 下部の ripple (半径 3m、球面投影モード = 輪が球面に沿って広がる)
         //   sphereR を渡すと vertex shader が球面上に射影 + fragment で連続輪 (グリッド解除)
         const ripple = _createRippleRing({
-          maxRadius: 3, speed: 2, width: 0.6, color: 0xa8d8ff,
-          interval: 1.65,          // Landscape Ripple 統合: max(1.14, 3/2+0.15)=1.65s で波の重複防止
+          maxRadius: 8, speed: 2, width: 0.6, color: 0xa8d8ff,
+          interval: 4.15,          // Landscape Ripple 統合: max(1.14, 8/2+0.15)=4.15s で波の重複防止
           sphereR: _sphWorld.R,    // 球体半径を渡す → 球面投影モード有効化
         });
         ripple.mesh.name = 'sph-vt-ripple-' + i;
