@@ -11734,11 +11734,17 @@
         // 3. Enter キー 全画面化は共通挙動として常時 ON (親 window keydown ハンドラ + iframe 転送側で実装済)
         //    URL_PRESET.fullscreen は旧仕様との互換性で残置、挙動は同じ (常時 ON)
         // 4. BGM 自動 ON (A 面専用 = snapFace=A + overview + fullscreen の URL)
+        //    + コメント Pop サウンドも同じ条件でローカルのみ強制 ON (サーバ state 非変更、他クライアント非影響)
         if (URL_PRESET.snapFaceLabel === 'A' && URL_PRESET.overview && URL_PRESET.fullscreen) {
           if (typeof _bgm !== 'undefined' && _bgm) {
             _bgm.setEnabled(true);
             log('[URL preset] BGM 自動 ON (A 面限定、ユーザジェスチャで再生開始)', 'ok');
           }
+          // Comment Pop サウンド: ローカルフラグのみ true 化 (サーバ emit なし → 他クライアントに影響なし)
+          //   __urlCommentPopLocked = true で以降の styleConfig broadcast から保護
+          window.__commentPopSoundOn = true;
+          window.__urlCommentPopLocked = true;
+          log('[URL preset] Comment Pop サウンド ローカル ON', 'ok');
         }
       };
 
@@ -11801,7 +11807,8 @@
           window.__setSphPaintColorOverride(data.sphPaintColorOverride);
         }
         // コメント pop sound トグル同期 (観測者/マスター側で yt-comment 受信時に発音)
-        if (typeof data.commentPopSound === 'boolean') {
+        //   URL プリセットでローカル ON 済なら styleConfig 受信を無視 (他クライアント操作による OFF 化を防ぐ)
+        if (typeof data.commentPopSound === 'boolean' && !window.__urlCommentPopLocked) {
           window.__commentPopSoundOn = data.commentPopSound;
         }
         // BGM 音量同期 (STYLE スライダー)
