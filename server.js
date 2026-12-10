@@ -973,11 +973,11 @@ io.on('connection', (socket) => {
         // ランダム 1 クライアントを選択 (全視界エリア総合の代わりに、繰り返しでカバレッジ実現)
         const u = candidates[Math.floor(Math.random() * candidates.length)];
         // 視線方向 (quaternion) を含めてスポーン位置を計算 — tree はユーザの視界前方に生える
-        //   動画再生 Tree: θ=10〜20° / Δ=±20° (より近めに配置)
+        //   動画再生 Tree: θ=10〜15° / Δ=±20° (さらに近めに配置)
         const rot = rotateSpawnNormal(
           u.x, u.y, u.z,
           u.qx || 0, u.qy || 0, u.qz || 0, (typeof u.qw === 'number') ? u.qw : 1,
-          { thetaMin: 10, thetaMax: 20, deltaHalf: 20 }
+          { thetaMin: 10, thetaMax: 15, deltaHalf: 20 }
         );
         treeIdCounter++;
         const treeId = 't' + treeIdCounter + '-' + Date.now().toString(36);
