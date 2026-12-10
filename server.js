@@ -301,6 +301,38 @@ const styleConfig = {
   treePulseBoost:      3.0,     // Tree Pulse BOOST (枝 diffuse が暗い分、強めに) (0..10)
 };
 
+// Tweet ポスト → 草原％ 上昇 のレート制限 Map (socket.id → 最終受理 ms)
+//   Q5=b: 同一 socket あたり 1 秒 1 件まで加算
+const _tweetPostedLast = new Map();
+const TWEET_GRASS_DELTA = 2.0;       // Q2=c: 1 ポストあたり +2%
+const TWEET_GRASS_MAX   = 80.0;      // Q4=b: grass 上限 80%
+// landscapeConfig.grassPct を Δ だけ増やし、river/rock から現比率で Δ を差し引く
+//   実際に増やせる量は min(Δ, 80-grass, river+rock)
+function _applyTweetPostedToLandscape() {
+  const g0 = landscapeConfig.grassPct;
+  const r0 = landscapeConfig.riverPct;
+  const k0 = landscapeConfig.rockPct;
+  const headroom = Math.max(0, Math.min(TWEET_GRASS_MAX - g0, r0 + k0));
+  const delta = Math.min(TWEET_GRASS_DELTA, headroom);
+  if (delta <= 0) return;
+  // Q3=a: 比率維持 — river/rock の現在の比率に応じて delta を配分
+  const sum = r0 + k0;
+  let dr, dk;
+  if (sum > 0) {
+    dr = delta * (r0 / sum);
+    dk = delta * (k0 / sum);
+  } else {
+    dr = 0; dk = 0;
+  }
+  // 片方が 0 を切ったら残りを他方へ寄せる
+  if (r0 - dr < 0) { const over = (dr - r0); dr = r0; dk += over; }
+  if (k0 - dk < 0) { const over = (dk - k0); dk = k0; dr += over; }
+  landscapeConfig.grassPct = Math.min(TWEET_GRASS_MAX, g0 + delta);
+  landscapeConfig.riverPct = Math.max(0, r0 - dr);
+  landscapeConfig.rockPct  = Math.max(0, k0 - dk);
+  io.emit('landscapeConfig', landscapeConfig);
+}
+
 // 球体ワールド ランドスケープ設定 (rock / grass / river 領域の面積比率 + 河川パラメータ)
 //   seed: 24000 サンプル生成の決定論的 seed (起動時固定、全クライアント共通)
 //   rockPct/grassPct/riverPct: 0..100 (合計 ≤ 100、超過時は river 優先 → grass → rock の順でクリップ)
@@ -860,7 +892,9 @@ io.on('connection', (socket) => {
     // Pulse パラメータ変更 (STYLE 連動)
     'tree-pulse-opts',
     // Feature 1+2: /youtube コメント/返信 → 該当 videoId の tree の構造追加
-    'yt-comment', 'yt-reply'
+    'yt-comment', 'yt-reply',
+    // Tweet ポスト → 草原％ 自動上昇 (/youtube Tweet タブ経由のみ、親→子 postMessage で中継)
+    'tweet-posted'
   ]);
   socket.on('siteAction', (data) => {
     if (!data || typeof data !== 'object') return;
@@ -905,6 +939,17 @@ io.on('connection', (socket) => {
       } catch (_) {}
     }
     socket.broadcast.emit('siteAction', relayed);
+    // Tweet ポスト (/youtube Tweet タブ経由) → landscapeConfig.grassPct を上昇
+    //   Q1=a: 親 /youtube ソケット発信のみ受理 (iframe → 親 postMessage で中継)
+    //   Q2=c: Δ=+2% / Q3=a: 比率維持で river/rock 減算 / Q4=b: grass 上限 80% / Q5=b: 1Hz rate limit / Q7=a: 後勝ち (スライダー上書き許可)
+    if (data.action === 'tweet-posted') {
+      const now = Date.now();
+      const last = _tweetPostedLast.get(socket.id) || 0;
+      if (now - last >= 1000) {
+        _tweetPostedLast.set(socket.id, now);
+        _applyTweetPostedToLandscape();
+      }
+    }
     // 球体モード 動的 TreeVoxel: /youtube 入室 (youtube-enter) をサーバーが処理
     //   全クライアント pose を総合したエリアからランダム選択し、tree-spawn-sphere を全員に broadcast
     //   spawn 発起者 (/youtube ソケット) を activeTrees に紐付け、切断時に fade-out
@@ -1387,6 +1432,7 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => {
     const u = users.get(socket.id);
     users.delete(socket.id);
+    _tweetPostedLast.delete(socket.id);   // Tweet レート制限 Map から除去
     if (u && u.hasPose) io.emit('leave', { id: socket.id });
     // この socket が所有していた cube の ownership を解放
     for (const [name, owner] of cubeOwners.entries()) {

@@ -674,6 +674,18 @@
     requestAnimationFrame(mainLoop);
   }
 
+  // Tweet タブ (/sites/x-ui-study-detailed-v4 iframe) からの postMessage を siteAction へ中継
+  //   Q1=a: 親 /youtube ソケット発信のみ受理するためここで中継する (サーバ側では同一 socket 1Hz レート制限)
+  try {
+    window.addEventListener('message', (e) => {
+      const d = e && e.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'x-tweet-posted') {
+        try { emitSiteAction({ action: 'tweet-posted', target: 'tweet' }); } catch (_) {}
+      }
+    });
+  } catch (_) {}
+
   // ==== socket 初期化 ====
   function initSocket() {
     try {
