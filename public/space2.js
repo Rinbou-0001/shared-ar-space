@@ -3881,12 +3881,14 @@
         slot.paint.sessions.length = 0;
       }
       // pulse 色: random → data.color、yt → videoId ハッシュ
+      //   案U1: 代表色を slot.pulseColor に保存。床面侵食もこの値を参照 → 同一 Tree 内で完全統一
       let pulseColor = null;
       if (slot.kind === 'random' && typeof data.color === 'number') {
         pulseColor = data.color;
       } else if (slot.videoId && typeof window.__radialColorFromVideoId === 'function') {
         try { pulseColor = window.__radialColorFromVideoId(slot.videoId); } catch (_) {}
       }
+      slot.pulseColor = (pulseColor !== null) ? pulseColor : 0xffffff;
       if (slot.handle.setPulseOptions && pulseColor !== null) {
         try { slot.handle.setPulseOptions({ color: pulseColor }); } catch (_) {}
       }
@@ -4185,10 +4187,18 @@
           old.playing = false;
         }
       }
-      // 新 session 作成 + shader slot 登録 (色は SPHERE_PAINT_PALETTE)
+      // 新 session 作成 + shader slot 登録
+      //   案U1: 代表色 (slot.pulseColor) を優先参照し、Pulse / Ripple / 床面侵食が同一 Tree で完全一致
+      //   後方互換: slot.pulseColor 未設定時のみ __radialColorFromVideoId に fallback (別パレット SPHERE_PAINT_PALETTE は廃止)
       if (typeof window.__sphPaintAdd !== 'function') return;
-      const colorHex = (typeof window.__paintColorFromVideoId === 'function')
-        ? window.__paintColorFromVideoId(vid) : 0xffffff;
+      let colorHex;
+      if (typeof t.pulseColor === 'number') {
+        colorHex = t.pulseColor;
+      } else if (typeof window.__radialColorFromVideoId === 'function') {
+        colorHex = window.__radialColorFromVideoId(vid);
+      } else {
+        colorHex = 0xffffff;
+      }
       const seed = Math.random() * 1000;
       const key = treeId + '|' + vid + '|' + Date.now().toString(36);
       const idx = window.__sphPaintAdd(key, t.paint.normal, colorHex, seed);
@@ -4913,17 +4923,10 @@
       const idx = Math.abs(hash) % RADIAL_COLOR_PRESETS.length;
       return RADIAL_COLOR_PRESETS[idx];
     };
-    // 球面侵食塗り用の色: Pulse と同じ hash index で SPHERE_PAINT_PALETTE を参照
-    //   → Pulse と塗りが常に同じ色相家族 (赤 Pulse → 赤塗り、青 Pulse → 青塗り)
+    // 案U1: SPHERE_PAINT_PALETTE は廃止、Pulse と完全同色になるよう __radialColorFromVideoId に一本化
+    //   後方互換のため関数は残すが、中身は radial と同一を返す
     window.__paintColorFromVideoId = function(vid) {
-      if (typeof vid !== 'string' || !vid) return SPHERE_PAINT_PALETTE[0];
-      let hash = 0;
-      for (let i = 0; i < vid.length; i++) {
-        hash = ((hash << 5) - hash) + vid.charCodeAt(i);
-        hash |= 0;
-      }
-      const idx = Math.abs(hash) % SPHERE_PAINT_PALETTE.length;
-      return SPHERE_PAINT_PALETTE[idx];
+      return window.__radialColorFromVideoId(vid);
     };
 
     // ===== 効果11: Shibuya ポリゴン街並みタイルへの色伝播 (床面 radial wave と完全同期) =====
