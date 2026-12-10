@@ -281,9 +281,22 @@
         ON 時: 全体照明が指定%に低下、TreeVoxel のみ emissive で元の明るさを維持。
       </div>
     </details>
-    <details style="border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
-      <summary style="cursor:pointer; font-weight:600;">色 (将来拡張)</summary>
-      <div style="margin-top:10px; font-size:11px; color:var(--muted);">色コントロールは未実装 — スライダー追加予定</div>
+    <details open style="margin-top:12px; border:1px solid var(--border); border-radius:4px; padding:8px 12px;">
+      <summary style="cursor:pointer; font-weight:600;">色相/明度合成 (案D BOOST)</summary>
+      <div style="margin-top:10px; display:grid; grid-template-columns: 1fr 180px 60px; gap:10px; align-items:center;">
+        <label>草 BOOST (×100)</label>
+        <input id="style-ls-grass-boost" type="range" min="0" max="500" value="220" style="width:100%;">
+        <span id="style-ls-grass-boost-val" style="font-family:monospace; color:var(--muted);">2.20</span>
+        <label>岩 BOOST (×100)</label>
+        <input id="style-ls-rock-boost" type="range" min="0" max="500" value="180" style="width:100%;">
+        <span id="style-ls-rock-boost-val" style="font-family:monospace; color:var(--muted);">1.80</span>
+        <label>Tree Pulse BOOST (×100)</label>
+        <input id="style-tree-pulse-boost" type="range" min="0" max="1000" value="300" style="width:100%;">
+        <span id="style-tree-pulse-boost-val" style="font-family:monospace; color:var(--muted);">3.00</span>
+      </div>
+      <div style="margin-top:6px; font-size:10px; color:var(--muted);">
+        色相 = pulse 色 / 明度 = 下地輝度 × BOOST。下地が暗い材質ほど大きめに。
+      </div>
     </details>
   </div>
   <!-- 情報空間360 タブ内容 (INFO360 face-tab がアクティブ時のみ表示) -->

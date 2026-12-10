@@ -1143,6 +1143,25 @@
       });
     }
 
+    // ===== 案D: 色相/明度合成 BOOST 3 種 =====
+    const boostDefs = [
+      { id: 'style-ls-grass-boost',    key: 'landscapeGrassBoost', div: 100 },
+      { id: 'style-ls-rock-boost',     key: 'landscapeRockBoost',  div: 100 },
+      { id: 'style-tree-pulse-boost',  key: 'treePulseBoost',      div: 100 },
+    ];
+    for (const d of boostDefs) {
+      const el = document.getElementById(d.id);
+      const vEl = document.getElementById(d.id + '-val');
+      if (!el) continue;
+      el.addEventListener('input', () => {
+        if (vEl) vEl.textContent = (Number(el.value) / d.div).toFixed(2);
+      });
+      el.addEventListener('change', () => {
+        cfg[d.key] = Number(el.value) / d.div;
+        sendCfg();
+      });
+    }
+
     // ===== LANDSCAPE セクション (球体モード地形) =====
     //   rock/grass/river %, river y0, river phi0 の 5 スライダー + preset/base ボタン
     //   release (change) 時のみ emit (input で頻発する操作を抑制、仕様 D=スライダー操作中更新頻度制限)
@@ -1309,6 +1328,16 @@
           const pct = Math.round(data.sphDimLevel * 100);
           if (dimLvEl) dimLvEl.value = String(pct);
           if (dimLvVal) dimLvVal.textContent = String(pct);
+        }
+        // 案D: 色相/明度合成 BOOST 3 種
+        for (const d of boostDefs) {
+          if (typeof data[d.key] !== 'number') continue;
+          cfg[d.key] = data[d.key];
+          const el = document.getElementById(d.id);
+          const vEl = document.getElementById(d.id + '-val');
+          const raw = Math.round(data[d.key] * d.div);
+          if (el) el.value = String(raw);
+          if (vEl) vEl.textContent = (data[d.key]).toFixed(2);
         }
       });
     }

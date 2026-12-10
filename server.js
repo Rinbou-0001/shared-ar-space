@@ -295,6 +295,10 @@ const styleConfig = {
   sphDimEnabled: true,          // 球体モード 全体照明低下 (TreeVoxel 以外) ON/OFF — 標準 ON
   sphDimLevel:   0.7,           // 全体照明の係数 (0.0=真暗 / 1.0=通常)、ON 時に適用
   bgmVolume:     0.3,           // BGM 音量 (0..1、トグル ON 時の初期値)
+  // 案D: 色相=pulse / 明度=下地 の合成に使う BOOST 係数 (下地輝度の増幅)
+  landscapeGrassBoost: 2.2,     // 草 ripple glow BOOST (0..5)
+  landscapeRockBoost:  1.8,     // 岩 ripple glow BOOST (0..5)
+  treePulseBoost:      3.0,     // Tree Pulse BOOST (枝 diffuse が暗い分、強めに) (0..10)
 };
 
 // 球体ワールド ランドスケープ設定 (rock / grass / river 領域の面積比率 + 河川パラメータ)
@@ -1111,6 +1115,10 @@ io.on('connection', (socket) => {
     if (typeof data.sphDimEnabled === 'boolean')   styleConfig.sphDimEnabled   = data.sphDimEnabled;
     if (typeof data.sphDimLevel   === 'number')    styleConfig.sphDimLevel     = Math.max(0, Math.min(1, data.sphDimLevel));
     if (typeof data.bgmVolume     === 'number')    styleConfig.bgmVolume       = Math.max(0, Math.min(1, data.bgmVolume));
+    // 案D: BOOST 3 種
+    if (typeof data.landscapeGrassBoost === 'number') styleConfig.landscapeGrassBoost = Math.max(0, Math.min(5,  data.landscapeGrassBoost));
+    if (typeof data.landscapeRockBoost  === 'number') styleConfig.landscapeRockBoost  = Math.max(0, Math.min(5,  data.landscapeRockBoost));
+    if (typeof data.treePulseBoost      === 'number') styleConfig.treePulseBoost      = Math.max(0, Math.min(10, data.treePulseBoost));
     io.emit('styleConfig', styleConfig);
   });
 

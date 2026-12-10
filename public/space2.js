@@ -2632,6 +2632,7 @@
         pwWidth: { value: 0.132 }, pwDensity: { value: 11 }, pwFrequency: { value: 2 },
         pwSize: { value: 0.8 }, pwGradient: { value: 0.4 },
         pwColor: { value: new THREE.Color(0xa8d8ff) }, pwEnabled: { value: 0 },
+        pwBoost: { value: 3.0 },   // 案D: 下地 (枝 diffuse) 輝度の増幅係数。styleConfig.treePulseBoost で上書き
       };
       let playing = false, disposed = false;
       const oldCompile = material.onBeforeCompile;
@@ -2666,7 +2667,7 @@
         );
         shader.fragmentShader =
           'varying vec3 pwPosition; varying vec3 pwNormal; varying vec2 pwUV; varying vec2 pwDimensions;\n' +
-          'uniform float pwTime,pwHeight,pwWidth,pwDensity,pwFrequency,pwSize,pwGradient,pwEnabled;\n' +
+          'uniform float pwTime,pwHeight,pwWidth,pwDensity,pwFrequency,pwSize,pwGradient,pwEnabled,pwBoost;\n' +
           'uniform vec3 pwColor;\n' +
           shader.fragmentShader;
         shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
@@ -2681,16 +2682,20 @@
           '    vec2 aa=max(fwidth(pwUV*grid),vec2(0.0001));\n' +
           '    vec2 mask=1.0-smoothstep(vec2(pwSize*0.5)-aa*0.5,vec2(pwSize*0.5)+aa*0.5,abs(cell));\n' +
           '    float m=step(d,pwWidth)*mask.x*mask.y;\n' +
-          '    diffuseColor.rgb=mix(diffuseColor.rgb,pwColor*(1.0-(1.0-g)*pwGradient),m);\n' +
+          // 案D: 下地 (枝 diffuse) の輝度を取り出し、色相は pwColor へ置換。gradient は輝度の形状として維持
+          '    float pwLum=dot(diffuseColor.rgb,vec3(0.299,0.587,0.114));\n' +
+          '    vec3  pwTinted=pwColor*clamp(pwLum*pwBoost*(1.0-(1.0-g)*pwGradient),0.0,1.0);\n' +
+          '    diffuseColor.rgb=mix(diffuseColor.rgb,pwTinted,m);\n' +
           '  }\n'
         );
       };
-      material.customProgramCacheKey = function() { return (oldKey ? oldKey.call(this) : '') + '|tree-pulse-v1'; };
+      material.customProgramCacheKey = function() { return (oldKey ? oldKey.call(this) : '') + '|tree-pulse-d'; };
       material.needsUpdate = true;
       return {
         setOptions,
         getOptions: () => Object.assign({}, cfg),
         setHeight(h) { u.pwHeight.value = Math.max(0.001, h); },
+        setBoost(b) { if (Number.isFinite(b)) u.pwBoost.value = Math.max(0, Math.min(10, b)); },   // 案D
         update(dt) { if (!disposed && playing && Number.isFinite(dt) && dt >= 0) u.pwTime.value += dt * cfg.speed; },
         play() { if (!disposed) { playing = true; u.pwEnabled.value = 1; } },
         pause() { playing = false; },
@@ -3132,6 +3137,8 @@
         pause: pulse ? pulse.pause : (() => {}),
         stop: pulse ? pulse.stop : (() => {}),
         setPulseOptions: pulse ? pulse.setOptions : (() => {}),
+        setPulseBoost: pulse ? pulse.setBoost : (() => {}),   // 案D
+
         // DIM 制御用 material 露出 (slot.kind=='random' で emissive を強制 OFF する用)
         material, leafMaterial,
         // Q2: /youtube 連動 API
@@ -3514,8 +3521,12 @@
         try {
           if (!window.__landscapeRipple) window.__landscapeRipple = window.createLandscapeRipple(THREE, 8);
           this._lr = window.__landscapeRipple;
-          this._lrRockStrength  = this._lr.attach(rockMat,  1.0);
-          this._lrGrassStrength = this._lr.attach(grassMat, 1.0);
+          // 案D: attach は {strength, boost} を返す。rock=1.8 / grass=2.2 を初期値 (後で styleConfig で上書き可)
+          this._lrRockRefs  = this._lr.attach(rockMat,  1.0, 1.8);
+          this._lrGrassRefs = this._lr.attach(grassMat, 1.0, 2.2);
+          // 旧 API 互換 (既存参照先)
+          this._lrRockStrength  = this._lrRockRefs.strength;
+          this._lrGrassStrength = this._lrGrassRefs.strength;
         } catch (e) {
           if (typeof log === 'function') log('[landscape-ripple] attach err: ' + (e && e.message), 'err');
         }
@@ -3677,6 +3688,26 @@
     window.__setSphBranching = function(v) {
       _sphWorld.branching = Math.max(0, Math.min(100, +v || 0));
       _sphRebuildTreesDebounced();
+    };
+    // 案D: Tree Pulse BOOST (全 Tree に反映 — 固定 30 本 + 動的プール)
+    window.__treePulseBoost = 3.0;
+    window.__setTreePulseBoost = function(v) {
+      const b = Math.max(0, Math.min(10, +v || 0));
+      window.__treePulseBoost = b;
+      try {
+        // 固定 30 本 (buildings)
+        if (_sphWorld && Array.isArray(_sphWorld.buildings)) {
+          for (const t of _sphWorld.buildings) {
+            if (t && t.handle && t.handle.setPulseBoost) t.handle.setPulseBoost(b);
+          }
+        }
+        // 動的プール (yt + random)
+        if (typeof _sphVideoTrees !== 'undefined' && Array.isArray(_sphVideoTrees)) {
+          for (const slot of _sphVideoTrees) {
+            if (slot && slot.handle && slot.handle.setPulseBoost) slot.handle.setPulseBoost(b);
+          }
+        }
+      } catch (_) {}
     };
 
     // ===== 球体モード 動的 TreeVoxel プール (N=5) =====
@@ -11899,6 +11930,18 @@
           if (typeof data.sphDimEnabled === 'boolean') opts.enabled = data.sphDimEnabled;
           if (opts.level !== undefined || opts.enabled !== undefined) window.__setSphDim(opts);
         }
+        // 案D: BOOST 3 種 (草 / 岩 / Tree Pulse)
+        try {
+          if (typeof data.landscapeGrassBoost === 'number' && _landscape && _landscape._lrGrassRefs) {
+            _landscape._lrGrassRefs.boost.value = Math.max(0, Math.min(5, data.landscapeGrassBoost));
+          }
+          if (typeof data.landscapeRockBoost  === 'number' && _landscape && _landscape._lrRockRefs) {
+            _landscape._lrRockRefs.boost.value  = Math.max(0, Math.min(5, data.landscapeRockBoost));
+          }
+          if (typeof data.treePulseBoost === 'number' && typeof window.__setTreePulseBoost === 'function') {
+            window.__setTreePulseBoost(data.treePulseBoost);
+          }
+        } catch (_) {}
       });
 
       // 窓枠グリッド自動生成 seed 受信 (入室時 1 回、全ロール共通)
