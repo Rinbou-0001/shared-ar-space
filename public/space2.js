@@ -3924,9 +3924,9 @@
         return;
       }
       try {
-        // コメント 1 件 = 分岐度 +10 (最大 200)。初期 11 → 10, 20, 30, ... と上昇。
+        // コメント 1 件 = 分岐度 +10 (最大 150)。初期 11 → 10, 20, 30, ... と上昇。
         const cur = target.handle.getValues();
-        const nextBranching = Math.min(200, (cur.branching || 11) + 10);
+        const nextBranching = Math.min(150, (cur.branching || 11) + 10);
         target.handle.setValues(cur.growth, nextBranching);
         // VerticalPop 再発火 (コメント専用: duration=300ms / overshoot=1.5)
         if (target.pop && target.pop.setParams && target.pop.play) {
@@ -4010,7 +4010,7 @@
             return;
           }
           const cur = target.handle.getValues();
-          const newBranching = Math.min(200, (cur.branching || 15) + 5);
+          const newBranching = Math.min(150, (cur.branching || 15) + 5);
           target.handle.setValues(cur.growth, newBranching);
           if (typeof log === 'function') log('[sph-vt-branch] setValues OK vid=' + videoId + ' branching: ' + cur.branching + ' → ' + newBranching + ' (growth=' + cur.growth + ')', 'ok');
         } catch (err) {
