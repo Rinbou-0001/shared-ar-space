@@ -4188,17 +4188,13 @@
         }
       }
       // 新 session 作成 + shader slot 登録
-      //   案U1: 代表色 (slot.pulseColor) を優先参照し、Pulse / Ripple / 床面侵食が同一 Tree で完全一致
-      //   後方互換: slot.pulseColor 未設定時のみ __radialColorFromVideoId に fallback (別パレット SPHERE_PAINT_PALETTE は廃止)
+      //   案F1: paint は yt のみ (kind !== 'random' でフィルタ済、必ず vid あり) なので、
+      //         vid から直接 __radialColorFromVideoId で色決定。slot.pulseColor キャッシュは参照しない
+      //         (spawn 時は videoId 未紐付けで pulseColor が 0xffffff にフォールバックするため、
+      //          cache に依存すると白一色になる不具合があった)
       if (typeof window.__sphPaintAdd !== 'function') return;
-      let colorHex;
-      if (typeof t.pulseColor === 'number') {
-        colorHex = t.pulseColor;
-      } else if (typeof window.__radialColorFromVideoId === 'function') {
-        colorHex = window.__radialColorFromVideoId(vid);
-      } else {
-        colorHex = 0xffffff;
-      }
+      const colorHex = (typeof window.__radialColorFromVideoId === 'function')
+        ? window.__radialColorFromVideoId(vid) : 0xffffff;
       const seed = Math.random() * 1000;
       const key = treeId + '|' + vid + '|' + Date.now().toString(36);
       const idx = window.__sphPaintAdd(key, t.paint.normal, colorHex, seed);
