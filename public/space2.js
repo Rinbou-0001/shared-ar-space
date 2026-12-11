@@ -2968,22 +2968,30 @@
         for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
         return h;
       }
+      // reveal (段階表示) モードの状態 — yt tree の「事前フル構築 + count で成長」用
+      //   revealMode = true の時、rebuild は最大 branching で 1 回だけ voxel 群を構築し、
+      //   InstancedMesh の count を setVisibleRatio(ratio) で操作することで段階的に表示
+      let revealMode = false;
+      let revealTotalBranch = 0, revealTotalLeaf = 0;
+      let branchMesh = null, leafMesh = null;
       function rebuild() {
         if (disposed) return;
         for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
+        branchMesh = null; leafMesh = null;
         const A = clamp(cfg.growth, 0, 200) / 100, B = clamp(cfg.branching, 0, 200) / 100;
         const h = 0.45 + 5.8 * A, r = 0.045 + 0.48 * A, angle = clamp(cfg.angle, 0, 89) * Math.PI / 180;
         if (pulse) pulse.setHeight(h);
-        const segments = [], tips = [];
+        const segments = [], tips = [];   // segments: {a, b, r, depth, segOrder} / tips: {p, depth}
+        let segOrder = 0;
         const vec = (x, y, z) => new THREE.Vector3(x, y, z);
-        // Trunk
-        segments.push({ a: vec(0, 0, 0), b: vec(0, h, 0), r });
+        // Trunk (depth 0)
+        segments.push({ a: vec(0, 0, 0), b: vec(0, h, 0), r, depth: 0, segOrder: segOrder++ });
         // Q2 新実装: comments[] が有ればそれを使う、無ければ従来の branching 値 fallback
         const comments = treeData.comments;
         if (comments.length > 0) {
-          // === 新ロジック: コメント毎に初期枝、返信毎に枝先分岐 ===
+          // === 新ロジック: コメント毎に初期枝 (depth 1)、返信毎に枝先分岐 (depth 2) ===
           const N = comments.length;
-          const denom = Math.max(5, N);   // 密度調整 (少数でも極端に level=1 にしない)
+          const denom = Math.max(5, N);
           for (let i = 0; i < N; i++) {
             const c = comments[i];
             const sN = c.seed >>> 0;
@@ -2995,11 +3003,10 @@
             const rad = r * 0.42 * (1 - level * 0.4);
             const start = vec(0, startY, 0);
             const end = start.clone().addScaledVector(dir, len);
-            segments.push({ a: start, b: end, r: rad });
-            // Replies: tip から分岐 (親枝のサイズ同比 Q2-C=a で 55% 縮小)
+            segments.push({ a: start, b: end, r: rad, depth: 1, segOrder: segOrder++ });
             const replyList = treeData.replies.get(c.id) || [];
             if (replyList.length === 0) {
-              tips.push(end);
+              tips.push({ p: end, depth: 1.5 });
             } else {
               const u = new THREE.Vector3().crossVectors(dir, Math.abs(dir.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
               const v = new THREE.Vector3().crossVectors(dir, u).normalize();
@@ -3013,16 +3020,20 @@
                 const subLen = len * 0.55;
                 const subRad = rad * 0.53;
                 const subEnd = end.clone().addScaledVector(subDir, subLen);
-                segments.push({ a: end, b: subEnd, r: subRad });
-                tips.push(subEnd);
+                segments.push({ a: end, b: subEnd, r: subRad, depth: 2, segOrder: segOrder++ });
+                tips.push({ p: subEnd, depth: 2.5 });
               }
             }
           }
         } else {
-          // === 旧 fallback: branching 値ベース (固定 30 本 tree 用) ===
+          // === 旧 fallback: branching 値ベース (固定 30 本 tree + reveal モード yt tree 用) ===
           function branch(a, d, len, rad, depth, seed) {
-            const b = a.clone().addScaledVector(d, len); segments.push({ a, b, r: rad });
-            if (depth >= 1 + Math.floor(B * 3.99) || len < 0.14) { tips.push(b); return; }
+            const b = a.clone().addScaledVector(d, len);
+            segments.push({ a, b, r: rad, depth, segOrder: segOrder++ });
+            if (depth >= 1 + Math.floor(B * 3.99) || len < 0.14) {
+              tips.push({ p: b, depth: depth + 0.5 });
+              return;
+            }
             const n = 2 + Math.floor(B * 1.99);
             const u = new THREE.Vector3().crossVectors(d, Math.abs(d.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
             const v = new THREE.Vector3().crossVectors(d, u).normalize();
@@ -3046,34 +3057,63 @@
             );
           }
         }
+        // transforms 生成: 各 segment を voxel に分割、depth/segOrder/k で並び替えて成長順に並べる
         const transforms = [];
         for (const s of segments) {
           const d = s.b.clone().sub(s.a), len = d.length();
           const size = Math.max(0.085, s.r * 1.35), n = Math.min(65, Math.ceil(len / size));
           for (let k = 0; k < n; k++) {
             const t = (k + 0.5) / n, sz = Math.max(0.055, s.r * (1 - 0.52 * t) * 1.2);
-            transforms.push({ p: s.a.clone().addScaledVector(d, t), q: new THREE.Quaternion(), s: vec(sz, Math.max(sz, len / n), sz) });
+            transforms.push({
+              p: s.a.clone().addScaledVector(d, t),
+              q: new THREE.Quaternion(),
+              s: vec(sz, Math.max(sz, len / n), sz),
+              depth: s.depth, segOrder: s.segOrder, k,
+            });
           }
         }
+        // reveal 用: 深さ → segment 順 → voxel 位置 で昇順ソート (幹→太枝→細枝 の順に可視化)
+        transforms.sort((a, b) => a.depth - b.depth || a.segOrder - b.segOrder || a.k - b.k);
+        // leaf も depth 順にソート (葉は最後に展開)
+        const leafItems = tips.map((t) => ({
+          p: t.p, q: new THREE.Quaternion(), s: vec(0.16, 0.16, 0.16), depth: t.depth,
+        }));
+        leafItems.sort((a, b) => a.depth - b.depth);
         function instance(geo, mat, items) {
-          if (!items.length) return;
+          if (!items.length) return null;
           const mesh = new THREE.InstancedMesh(geo, mat, items.length);
           items.forEach((item, i) => {
             dummy.position.copy(item.p); dummy.quaternion.copy(item.q); dummy.scale.copy(item.s);
             dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
           });
           mesh.instanceMatrix.needsUpdate = true;
-          // Three.js r150 では InstancedMesh.computeBoundingSphere が未定義
-          //   → frustum culling は無効化して bounding sphere 不要にする
           if (typeof mesh.computeBoundingSphere === 'function') {
             try { mesh.computeBoundingSphere(); } catch (_) { mesh.frustumCulled = false; }
           } else {
             mesh.frustumCulled = false;
           }
           group.add(mesh); meshes.push(mesh);
+          return mesh;
         }
-        instance(geometry, material, transforms);
-        if (cfg.leaves) instance(leafGeometry, leafMaterial, tips.map((p) => ({ p, q: new THREE.Quaternion(), s: vec(0.16, 0.16, 0.16) })));
+        branchMesh = instance(geometry, material, transforms);
+        if (cfg.leaves) leafMesh = instance(leafGeometry, leafMaterial, leafItems);
+        revealTotalBranch = branchMesh ? branchMesh.count : 0;
+        revealTotalLeaf   = leafMesh   ? leafMesh.count   : 0;
+      }
+      // reveal モード: InstancedMesh の count を比率で制御し、幹→太枝→細枝→葉 の順に段階表示
+      //   ratio=0 → 何も見えない / ratio=1 → 全 voxel 可視
+      function setVisibleRatio(ratio) {
+        if (disposed) return;
+        const r01 = Math.max(0, Math.min(1, +ratio || 0));
+        if (branchMesh) branchMesh.count = Math.floor(revealTotalBranch * r01);
+        if (leafMesh)   leafMesh.count   = Math.floor(revealTotalLeaf   * r01);
+      }
+      // reveal モードのセットアップ: 最大 branching で 1 回だけフル構築し、初期 count を低めに
+      function setupReveal(maxBranching, initialRatio) {
+        cfg.branching = clamp(maxBranching, 0, 200);
+        revealMode = true;
+        rebuild();
+        setVisibleRatio(typeof initialRatio === 'number' ? initialRatio : 0.05);
       }
       function setValues(growth, branching) {
         if (disposed) return;
@@ -3144,6 +3184,8 @@
         // Q2: /youtube 連動 API
         addComment, addReply, clearComments,
         getCommentCount, getReplyCount,
+        // 案G1 (reveal): 事前フル構築 + setVisibleRatio による段階表示 (yt tree 専用)
+        setupReveal, setVisibleRatio,
       };
     }
 
@@ -3715,6 +3757,13 @@
     //   仕様: Q1=5 / Q2=θ∈[15°, 60°], Δ∈±30° / Q3=固定 growth150, branching15
     //         Q4=master 計算 → サーバー経由 absolute / Q5=scale 0→1 / Q6=socket 切断時 fade-out
     //         Q7=既存 30 本と独立 / Q8=常駐
+    // 案G1 reveal モード パラメータ (yt tree のみ、最大 branching=131 で事前フル構築)
+    //   REVEAL_MAX_COMMENTS=10 でフル成長 (ratio=1.0)、以降のコメントは voxel 増加なし (Q2=a)
+    //   初期 ratio = 0.05 (約 4,500 voxel ≈ 可視サプリング)、成長は線形 (Q1=a)
+    const REVEAL_MAX_COMMENTS = 10;
+    const REVEAL_INITIAL_RATIO = 0.05;
+    const REVEAL_PER_COMMENT = (1.0 - REVEAL_INITIAL_RATIO) / REVEAL_MAX_COMMENTS;   // = 0.095
+
     const SPH_VT_POOL_SIZE = 15;    // Q2=a: 5 → 15 拡張 (yt + random 混在対応)
     const SPH_VT_SCALE = 0.5;            // 動的 tree のスケール (固定 30 本の 0.3 より少し大)
     const SPH_VT_FADE_IN_SEC = 0.5;      // scale 0→1
@@ -3844,7 +3893,19 @@
       }
       const growth = (typeof data.growth === 'number') ? data.growth : 150;
       const branching = (typeof data.branching === 'number') ? data.branching : 11;
-      try { slot.handle.setValues(growth, branching); } catch (_) {}
+      const kindForBuild = (data.kind === 'random') ? 'random' : 'yt';
+      // 案G1: yt tree は spawn 時に最大 branching=131 でフル構築 (voxel ~89K を 1 回だけ生成) し、
+      //   初期 ratio = REVEAL_INITIAL_RATIO で表示。以降コメント 1 件ごとに ratio を +REVEAL_PER_COMMENT
+      //   random tree は従来どおり setValues で完全可視
+      if (kindForBuild === 'yt' && slot.handle.setupReveal) {
+        try {
+          slot.handle.setValues(growth, 131);   // growth は維持、branching は最大値で構築
+          slot.handle.setupReveal(131, REVEAL_INITIAL_RATIO);
+          slot.commentCount = 0;
+        } catch (_) { try { slot.handle.setValues(growth, branching); } catch (__) {} }
+      } else {
+        try { slot.handle.setValues(growth, branching); } catch (_) {}
+      }
       const R = _sphWorld.R;
       const up = new THREE.Vector3(0, 1, 0);
       slot.group.position.copy(n).multiplyScalar(R);
@@ -4063,22 +4124,25 @@
         return;
       }
       try {
-        // コメント 1 件 = 分岐度 +10 (最大 150)。初期 11 → 10, 20, 30, ... と上昇。
-        const cur = target.handle.getValues();
-        const nextBranching = Math.min(150, (cur.branching || 11) + 10);
-        target.handle.setValues(cur.growth, nextBranching);
+        // 案G1: reveal モード — rebuild せず setVisibleRatio で count を増やすだけ (O(1) コスト)
+        //   コメント毎に ratio += REVEAL_PER_COMMENT (= 0.095)、cap 到達後 (N >= 10) は voxel 変化なし (Q2=a)
+        target.commentCount = (target.commentCount || 0) + 1;
+        const nextRatio = Math.min(1.0, REVEAL_INITIAL_RATIO + target.commentCount * REVEAL_PER_COMMENT);
+        if (target.handle.setVisibleRatio) {
+          target.handle.setVisibleRatio(nextRatio);
+        }
         // VerticalPop 再発火 (コメント専用: duration=300ms / overshoot=1.5)
         if (target.pop && target.pop.setParams && target.pop.play) {
           try {
             target.pop.setParams({ duration: 300, overshoot: 1.5 });
             target.pop.play(performance.now());
-            target.state = 'fade-in';   // tick 側で pop.update が呼ばれ続けるよう state を復帰
+            target.state = 'fade-in';
             target.fadeStartT = performance.now() / 1000;
           } catch (_) {}
         }
-        if (typeof log === 'function') log('[sph-vt-cm] branching ' + (cur.branching||11) + ' → ' + nextBranching + ' treeId=' + treeId + ' cid=' + commentId + ' + pop replay', 'ok');
+        if (typeof log === 'function') log('[sph-vt-cm] N=' + target.commentCount + ' ratio=' + nextRatio.toFixed(3) + ' treeId=' + treeId + ' cid=' + commentId, 'ok');
       } catch (err) {
-        if (typeof log === 'function') log('[sph-vt-cm] setValues err: ' + err.message, 'err');
+        if (typeof log === 'function') log('[sph-vt-cm] setVisibleRatio err: ' + err.message, 'err');
       }
     };
     window.__sphVideoTreeAddReply = function(treeId, parentCommentId, replyId) {
