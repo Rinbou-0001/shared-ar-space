@@ -3108,13 +3108,19 @@
         if (branchMesh) branchMesh.count = Math.floor(revealTotalBranch * r01);
         if (leafMesh)   leafMesh.count   = Math.floor(revealTotalLeaf   * r01);
       }
-      // reveal モードのセットアップ: 最大 branching で 1 回だけフル構築し、初期 count を低めに
-      function setupReveal(maxBranching, initialRatio) {
+      // reveal モードのセットアップ: 最大 branching で 1 回だけフル構築し、初期可視 voxel 数を指定
+      //   戻り値 = 実際に適用された初期 ratio (呼出側で保存して成長カーブに使う)
+      function setupReveal(maxBranching, initialVoxels) {
         cfg.branching = clamp(maxBranching, 0, 200);
         revealMode = true;
         rebuild();
-        setVisibleRatio(typeof initialRatio === 'number' ? initialRatio : 0.05);
+        const total = revealTotalBranch;
+        const r0 = (total > 0 && Number.isFinite(initialVoxels))
+          ? Math.max(0, Math.min(1, initialVoxels / total)) : 0.05;
+        setVisibleRatio(r0);
+        return r0;
       }
+      function getRevealTotal() { return revealTotalBranch; }
       function setValues(growth, branching) {
         if (disposed) return;
         if (!Number.isFinite(growth) || !Number.isFinite(branching)) return;
@@ -3185,7 +3191,7 @@
         addComment, addReply, clearComments,
         getCommentCount, getReplyCount,
         // 案G1 (reveal): 事前フル構築 + setVisibleRatio による段階表示 (yt tree 専用)
-        setupReveal, setVisibleRatio,
+        setupReveal, setVisibleRatio, getRevealTotal,
       };
     }
 
@@ -3759,10 +3765,10 @@
     //         Q7=既存 30 本と独立 / Q8=常駐
     // 案G1 reveal モード パラメータ (yt tree のみ、最大 branching=131 で事前フル構築)
     //   REVEAL_MAX_COMMENTS=10 でフル成長 (ratio=1.0)、以降のコメントは voxel 増加なし (Q2=a)
-    //   初期 ratio = 0.05 (約 4,500 voxel ≈ 可視サプリング)、成長は線形 (Q1=a)
-    const REVEAL_MAX_COMMENTS = 10;
-    const REVEAL_INITIAL_RATIO = 0.05;
-    const REVEAL_PER_COMMENT = (1.0 - REVEAL_INITIAL_RATIO) / REVEAL_MAX_COMMENTS;   // = 0.095
+    //   初期可視 voxel = REVEAL_INITIAL_VOXELS (= 15、trunk 根本のみ)
+    //   成長カーブ = 二次関数: ratio(N) = r0 + (1 - r0) * (N / REVEAL_MAX_COMMENTS)^2
+    const REVEAL_MAX_COMMENTS  = 10;
+    const REVEAL_INITIAL_VOXELS = 15;
 
     const SPH_VT_POOL_SIZE = 15;    // Q2=a: 5 → 15 拡張 (yt + random 混在対応)
     const SPH_VT_SCALE = 0.5;            // 動的 tree のスケール (固定 30 本の 0.3 より少し大)
@@ -3900,8 +3906,9 @@
       if (kindForBuild === 'yt' && slot.handle.setupReveal) {
         try {
           slot.handle.setValues(growth, 131);   // growth は維持、branching は最大値で構築
-          slot.handle.setupReveal(131, REVEAL_INITIAL_RATIO);
+          const r0 = slot.handle.setupReveal(131, REVEAL_INITIAL_VOXELS);
           slot.commentCount = 0;
+          slot.revealInitialRatio = r0;         // 二次関数カーブの底値として保存
         } catch (_) { try { slot.handle.setValues(growth, branching); } catch (__) {} }
       } else {
         try { slot.handle.setValues(growth, branching); } catch (_) {}
@@ -4125,9 +4132,14 @@
       }
       try {
         // 案G1: reveal モード — rebuild せず setVisibleRatio で count を増やすだけ (O(1) コスト)
-        //   コメント毎に ratio += REVEAL_PER_COMMENT (= 0.095)、cap 到達後 (N >= 10) は voxel 変化なし (Q2=a)
+        //   二次関数カーブ: ratio(N) = r0 + (1 - r0) * (N / REVEAL_MAX_COMMENTS)^2
+        //   r0 = spawn 時の初期 ratio (= 15 voxel / 総 voxel)
+        //   N >= REVEAL_MAX_COMMENTS で ratio = 1.0 固定 (Q2=a: voxel 変化なし)
         target.commentCount = (target.commentCount || 0) + 1;
-        const nextRatio = Math.min(1.0, REVEAL_INITIAL_RATIO + target.commentCount * REVEAL_PER_COMMENT);
+        const r0 = (typeof target.revealInitialRatio === 'number') ? target.revealInitialRatio : 0.0;
+        const n = Math.min(REVEAL_MAX_COMMENTS, target.commentCount);
+        const t = n / REVEAL_MAX_COMMENTS;
+        const nextRatio = r0 + (1 - r0) * (t * t);
         if (target.handle.setVisibleRatio) {
           target.handle.setVisibleRatio(nextRatio);
         }
