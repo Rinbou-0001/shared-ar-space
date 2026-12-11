@@ -2971,9 +2971,12 @@
       // reveal (段階表示) モードの状態 — yt tree の「事前フル構築 + count で成長」用
       //   revealMode = true の時、rebuild は最大 branching で 1 回だけ voxel 群を構築し、
       //   InstancedMesh の count を setVisibleRatio(ratio) で操作することで段階的に表示
+      //   leafRevealThresholds[i] = 葉 i が「親枝 segment の最後の voxel の branch index」
+      //     setVisibleRatio 時に branchMesh.count 以下の threshold を持つ葉だけ表示 → 枝と葉が同期
       let revealMode = false;
       let revealTotalBranch = 0, revealTotalLeaf = 0;
       let branchMesh = null, leafMesh = null;
+      let leafRevealThresholds = [];   // 昇順にソートされる
       function rebuild() {
         if (disposed) return;
         for (const m of meshes) { group.remove(m); m.dispose(); } meshes = [];
@@ -3003,10 +3006,11 @@
             const rad = r * 0.42 * (1 - level * 0.4);
             const start = vec(0, startY, 0);
             const end = start.clone().addScaledVector(dir, len);
-            segments.push({ a: start, b: end, r: rad, depth: 1, segOrder: segOrder++ });
+            const commentSegOrder = segOrder++;
+            segments.push({ a: start, b: end, r: rad, depth: 1, segOrder: commentSegOrder });
             const replyList = treeData.replies.get(c.id) || [];
             if (replyList.length === 0) {
-              tips.push({ p: end, depth: 1.5 });
+              tips.push({ p: end, depth: 1.5, segOrder: commentSegOrder });
             } else {
               const u = new THREE.Vector3().crossVectors(dir, Math.abs(dir.y) > 0.95 ? vec(1, 0, 0) : up).normalize();
               const v = new THREE.Vector3().crossVectors(dir, u).normalize();
@@ -3020,8 +3024,9 @@
                 const subLen = len * 0.55;
                 const subRad = rad * 0.53;
                 const subEnd = end.clone().addScaledVector(subDir, subLen);
-                segments.push({ a: end, b: subEnd, r: subRad, depth: 2, segOrder: segOrder++ });
-                tips.push({ p: subEnd, depth: 2.5 });
+                const replySegOrder = segOrder++;
+                segments.push({ a: end, b: subEnd, r: subRad, depth: 2, segOrder: replySegOrder });
+                tips.push({ p: subEnd, depth: 2.5, segOrder: replySegOrder });
               }
             }
           }
@@ -3029,9 +3034,10 @@
           // === 旧 fallback: branching 値ベース (固定 30 本 tree + reveal モード yt tree 用) ===
           function branch(a, d, len, rad, depth, seed) {
             const b = a.clone().addScaledVector(d, len);
-            segments.push({ a, b, r: rad, depth, segOrder: segOrder++ });
+            const curSegOrder = segOrder++;
+            segments.push({ a, b, r: rad, depth, segOrder: curSegOrder });
             if (depth >= 1 + Math.floor(B * 3.99) || len < 0.14) {
-              tips.push({ p: b, depth: depth + 0.5 });
+              tips.push({ p: b, depth: depth + 0.5, segOrder: curSegOrder });
               return;
             }
             const n = 2 + Math.floor(B * 1.99);
@@ -3074,11 +3080,17 @@
         }
         // reveal 用: 深さ → segment 順 → voxel 位置 で昇順ソート (幹→太枝→細枝 の順に可視化)
         transforms.sort((a, b) => a.depth - b.depth || a.segOrder - b.segOrder || a.k - b.k);
-        // leaf も depth 順にソート (葉は最後に展開)
+        // segOrder → sorted transforms[] 内の最終 index をマップ化 (線形走査、上書きで最後が残る)
+        //   葉 i は親 segment の最終 voxel index 以降でのみ表示するための閾値に使う
+        const segLastIdx = new Map();
+        for (let i = 0; i < transforms.length; i++) segLastIdx.set(transforms[i].segOrder, i);
+        // leaf を「親 segment の最終 voxel index」で昇順ソート → 枝と葉が同期して現れる
         const leafItems = tips.map((t) => ({
-          p: t.p, q: new THREE.Quaternion(), s: vec(0.16, 0.16, 0.16), depth: t.depth,
+          p: t.p, q: new THREE.Quaternion(), s: vec(0.16, 0.16, 0.16),
+          threshold: segLastIdx.has(t.segOrder) ? segLastIdx.get(t.segOrder) : 0,
         }));
-        leafItems.sort((a, b) => a.depth - b.depth);
+        leafItems.sort((a, b) => a.threshold - b.threshold);
+        leafRevealThresholds = leafItems.map((l) => l.threshold);
         function instance(geo, mat, items) {
           if (!items.length) return null;
           const mesh = new THREE.InstancedMesh(geo, mat, items.length);
@@ -3102,11 +3114,25 @@
       }
       // reveal モード: InstancedMesh の count を比率で制御し、幹→太枝→細枝→葉 の順に段階表示
       //   ratio=0 → 何も見えない / ratio=1 → 全 voxel 可視
+      //   葉は親枝 segment の最終 voxel が可視になるまで表示されない (threshold < bCount)
       function setVisibleRatio(ratio) {
         if (disposed) return;
         const r01 = Math.max(0, Math.min(1, +ratio || 0));
-        if (branchMesh) branchMesh.count = Math.floor(revealTotalBranch * r01);
-        if (leafMesh)   leafMesh.count   = Math.floor(revealTotalLeaf   * r01);
+        const bCount = Math.floor(revealTotalBranch * r01);
+        if (branchMesh) branchMesh.count = bCount;
+        if (leafMesh) {
+          if (r01 >= 1.0 || leafRevealThresholds.length === 0) {
+            leafMesh.count = revealTotalLeaf;
+          } else {
+            // 二分探索: threshold < bCount となる葉の個数 (= 既に親枝が可視化された葉)
+            let lo = 0, hi = leafRevealThresholds.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (leafRevealThresholds[mid] < bCount) lo = mid + 1; else hi = mid;
+            }
+            leafMesh.count = lo;
+          }
+        }
       }
       // reveal モードのセットアップ: 最大 branching で 1 回だけフル構築し、初期可視 voxel 数を指定
       //   戻り値 = 実際に適用された初期 ratio (呼出側で保存して成長カーブに使う)
