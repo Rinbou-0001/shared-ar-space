@@ -938,6 +938,15 @@ io.on('connection', (socket) => {
         if (str.length <= 4000) relayed.payload = data.payload;
       } catch (_) {}
     }
+    // Tree 根本リング フラッシュ: 発起者 socket の yt tree を特定して treeId/color を注入
+    //   Q1=a: 発起者の yt tree のみ、Q3=a: channel-like=pink / x-like=pink / x-repost=green
+    if (data.action === 'channel-like' || data.action === 'x-like' || data.action === 'x-repost') {
+      const entry = activeTrees.get(socket.id);
+      if (entry && entry.treeId) {
+        relayed.treeId = entry.treeId;
+        relayed.color  = (data.action === 'x-repost') ? 0x22c55e : 0xec4899;
+      }
+    }
     socket.broadcast.emit('siteAction', relayed);
     // Tweet ポスト (/youtube Tweet タブ経由) → landscapeConfig.grassPct を上昇
     //   Q1=a: 親 /youtube ソケット発信のみ受理 (iframe → 親 postMessage で中継)

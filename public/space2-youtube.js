@@ -682,6 +682,10 @@
       if (!d || typeof d !== 'object') return;
       if (d.type === 'x-tweet-posted') {
         try { emitSiteAction({ action: 'tweet-posted', target: 'tweet' }); } catch (_) {}
+      } else if (d.type === 'x-tweet-like') {
+        try { emitSiteAction({ action: 'x-like', target: String(d.id || 'tweet').slice(0, 64) }); } catch (_) {}
+      } else if (d.type === 'x-tweet-repost') {
+        try { emitSiteAction({ action: 'x-repost', target: String(d.id || 'tweet').slice(0, 64) }); } catch (_) {}
       }
     });
   } catch (_) {}

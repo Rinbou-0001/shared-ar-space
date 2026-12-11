@@ -4011,6 +4011,37 @@
       }
     };
 
+    // treeId の ripple を指定色で 1 周期フラッシュ (channel-like / x-like / x-repost)
+    //   Q1=a: 発起者 yt tree のみ / Q2=a: 既存 ripple リセット + 色一時変更 / Q4=a: 1 周期 (~4.15s) で元色に戻す
+    window.__sphVideoTreeFlashRipple = function(treeId, colorHex) {
+      if (!treeId || typeof colorHex !== 'number') return;
+      const t = _sphVideoTrees.find((s) => s.treeId === treeId && s.state !== 'free' && s.kind !== 'random');
+      if (!t || !t.ripple || !t.ripple.mesh || !t.ripple.material) return;
+      try {
+        // 元色 (slot.pulseColor) を保存。Q6=a 準拠で tree 不在時は呼ばれない
+        const baseColor = (typeof t.pulseColor === 'number') ? t.pulseColor : 0xffffff;
+        const uColor = t.ripple.material.uniforms.uColor;
+        const uInterval = t.ripple.material.uniforms.uInterval ? t.ripple.material.uniforms.uInterval.value : 4.15;
+        // 以前のフラッシュが進行中ならタイマ cancel
+        if (t._flashRestoreTimer) { try { clearTimeout(t._flashRestoreTimer); } catch (_) {} t._flashRestoreTimer = null; }
+        // ripple 一時可視化 (yt tree で video 未再生のケースにも対応)
+        const prevVisible = t.ripple.mesh.visible;
+        t.ripple.mesh.visible = true;
+        // uTime=0 で新しいリング発生 + 色を指定色に差替
+        t.ripple.material.uniforms.uTime.value = 0;
+        uColor.value.setHex(colorHex);
+        const durationMs = Math.max(500, uInterval * 1000);
+        t._flashRestoreTimer = setTimeout(() => {
+          try {
+            uColor.value.setHex(baseColor);
+            if (!prevVisible) t.ripple.mesh.visible = false;
+          } catch (_) {}
+          t._flashRestoreTimer = null;
+        }, durationMs);
+        if (typeof log === 'function') log('[tree-flash] treeId=' + treeId + ' color=#' + colorHex.toString(16).padStart(6,'0') + ' dur=' + durationMs + 'ms', 'ok');
+      } catch (_) {}
+    };
+
     // Q2 本格実装: treeId で tree を特定して addComment / addReply 呼出
     //   旧 __sphVideoTreeBranchAdd は廃止 (branching++ ロジック完全撤去)
     window.__sphVideoTreeAddComment = function(treeId, commentId) {
@@ -11730,10 +11761,13 @@
             if (typeof window.__fireRadialPulse === 'function') {
               window.__fireRadialPulse(0xf97316);
             }
-          } else if (act === 'channel-like') {
-            // チャンネルいいね (新規 ON) → 原点から pink radial wave
-            if (typeof window.__fireRadialPulse === 'function') {
-              window.__fireRadialPulse(0xec4899);
+          } else if (act === 'channel-like' || act === 'x-like' || act === 'x-repost') {
+            // Q5=a: 原点 radial 削除。該当 Tree の ripple を指定色で 1 周期フラッシュ
+            //   Q6=a: treeId 未付与 (Tree 未スポーン) の場合は何もしない
+            const tid = (typeof data.treeId === 'string') ? data.treeId : '';
+            const col = (typeof data.color  === 'number') ? data.color  : null;
+            if (tid && col !== null && typeof window.__sphVideoTreeFlashRipple === 'function') {
+              window.__sphVideoTreeFlashRipple(tid, col);
             }
           } else if (act === 'info360-post' && typeof window.__info360OnPost === 'function') {
             // 効果15 ライブ投稿 — payload から新しい投稿テクスチャを生成して即スポーン
