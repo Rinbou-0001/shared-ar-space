@@ -939,12 +939,15 @@ io.on('connection', (socket) => {
       } catch (_) {}
     }
     // Tree 根本リング フラッシュ: 発起者 socket の yt tree を特定して treeId/color を注入
-    //   Q1=a: 発起者の yt tree のみ、Q3=a: channel-like=pink / x-like=pink / x-repost=green
-    if (data.action === 'channel-like' || data.action === 'x-like' || data.action === 'x-repost') {
+    //   対象アクション: channel-like=pink / channel-subscribe=orange / x-like=pink / x-repost=green
+    if (data.action === 'channel-like' || data.action === 'channel-subscribe'
+     || data.action === 'x-like' || data.action === 'x-repost') {
       const entry = activeTrees.get(socket.id);
       if (entry && entry.treeId) {
         relayed.treeId = entry.treeId;
-        relayed.color  = (data.action === 'x-repost') ? 0x22c55e : 0xec4899;
+        relayed.color  = (data.action === 'x-repost')         ? 0x22c55e
+                       : (data.action === 'channel-subscribe') ? 0xf97316
+                                                               : 0xec4899;
       }
     }
     socket.broadcast.emit('siteAction', relayed);

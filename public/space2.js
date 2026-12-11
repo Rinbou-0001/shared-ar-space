@@ -11858,14 +11858,11 @@
             if (treeId && rid && parent && typeof window.__sphVideoTreeAddReply === 'function') {
               window.__sphVideoTreeAddReply(treeId, parent, rid);
             }
-          } else if (act === 'channel-subscribe') {
-            // チャンネル登録 (新規 ON) → 原点から orange radial wave
-            if (typeof window.__fireRadialPulse === 'function') {
-              window.__fireRadialPulse(0xf97316);
-            }
-          } else if (act === 'channel-like' || act === 'x-like' || act === 'x-repost') {
-            // Q5=a: 原点 radial 削除。該当 Tree の ripple を指定色で 1 周期フラッシュ
-            //   Q6=a: treeId 未付与 (Tree 未スポーン) の場合は何もしない
+          } else if (act === 'channel-like' || act === 'channel-subscribe'
+                  || act === 'x-like' || act === 'x-repost') {
+            // 原点 radial 削除。該当 Tree の ripple を指定色で 1 周期フラッシュ
+            //   treeId 未付与 (Tree 未スポーン) の場合は何もしない
+            //   色は server 側で付与: channel-subscribe=orange / like=pink / repost=green
             const tid = (typeof data.treeId === 'string') ? data.treeId : '';
             const col = (typeof data.color  === 'number') ? data.color  : null;
             if (tid && col !== null && typeof window.__sphVideoTreeFlashRipple === 'function') {
