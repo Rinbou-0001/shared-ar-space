@@ -143,45 +143,13 @@
         else return;
         // ローカル radial wave (タップ位置)
         _rw2dFirePulse(e.clientX, e.clientY, color);
-        // 他クライアントへ siteAction 送信
+        // 他クライアントへ siteAction 送信 (Tree ripple flash 用、like/repost は server で treeId+color 付与)
         emitSiteAction({ action: 'x-' + act, target: btn.getAttribute('data-id') || '' });
-        // 効果15 情報空間360 ライブ投稿
-        emitSiteAction({
-          action: 'info360-post',
-          payload: { platform: 'X', text: postText, media: 'none', name: 'X User', handle: '@x', postId: act + '-' + Date.now(), likes: 0, replies: 0, reposts: 0 }
-        });
+        // 案A: info360-post 自動 emit を削除 (タップ/投稿と情報空間360 を完全切り離し)
         log('[x-action] ' + act);
       }, true);
-      // form submit 捕捉 — 実際の投稿内容を INFO360 へ送信
-      //   data-form="post" / "reply" / "thread" が対象 (search / dm / draft 等は除外)
-      doc.addEventListener('submit', (e) => {
-        try {
-          const f = e.target;
-          if (!f || !f.dataset || !f.dataset.form) return;
-          const mode = f.dataset.form;
-          if (mode !== 'post' && mode !== 'reply' && mode !== 'thread') return;
-          const fd = new FormData(f);
-          const text = String(fd.get('text') || '').trim();
-          if (!text) return;
-          const mediaVal = String(fd.get('media') || 'none'); // 'none' | 'image' | 'video'
-          const media = (mediaVal === 'image' || mediaVal === 'video') ? mediaVal : 'none';
-          // 複数行の thread は 1 行目を代表としつつ全文を送る (INFO360 側で折返し)
-          const kind = mode === 'reply' ? '返信' : (mode === 'thread' ? 'スレッド' : 'ポスト');
-          emitSiteAction({
-            action: 'info360-post',
-            payload: {
-              platform: 'X',
-              text: text.slice(0, 280),
-              media: media,
-              name: 'X User', handle: '@x',
-              postId: mode + '-' + Date.now(),
-              likes: 0, replies: 0, reposts: 0,
-              topic: kind
-            }
-          });
-          log('[x-post] ' + mode + ' (' + text.slice(0, 20) + ')');
-        } catch (err) { log('submit capture err: ' + err.message); }
-      }, true);
+      // 案A: /x post/reply/thread → info360-post 自動 emit を削除
+      //   (スタンドアロン /space2/x 投稿も情報空間360 自動流入を停止、snap パネル手動フローのみ残す)
       log('iframe attached (doc=' + (doc.URL || 'unknown').slice(0, 40) + ')');
     } catch (err) {
       log('attach err: ' + err.message);

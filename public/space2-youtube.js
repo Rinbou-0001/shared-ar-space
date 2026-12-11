@@ -405,43 +405,8 @@
         }
       } catch (_) {}
     }, false);
-    // コメント投稿 submit 捕捉 — v7 対応: [data-yt-comment] form を監視 (返信は除外)
-    //   youtube-ui-study v7 のコメントは [data-yt-comment] + data-parent (返信時は親コメント id)
-    //   通常コメントのみ INFO360 へ送信 (返信は Q2=b 指示で無視)
-    doc.addEventListener('submit', (e) => {
-      try {
-        const f = e.target;
-        if (!f || !f.matches) return;
-        const isYt = f.matches('[data-yt-comment]');
-        const isLegacy = f.matches('[data-comment]');     // 旧互換 (v5 以前)
-        if (!isYt && !isLegacy) return;
-        const parent = isYt ? (f.getAttribute('data-parent') || '') : '';
-        const input = f.elements && f.elements.comment;
-        const text = (input && input.value || '').trim();
-        if (!text) return;
-        const vid = isYt ? (f.getAttribute('data-yt-comment') || '') : (f.getAttribute('data-comment') || '');
-        // Q2 改修: yt-comment/yt-reply の emit は v7 app.js 側の postMessage に委譲
-        //   (v7 YTStore.comment/reply が生成した実 ID を使用するため、ここでの事前生成は廃止)
-        //   INFO360 送信は従来通り返信を除外して継続
-        if (parent) {
-          log('info360 skipped (reply, parent=' + parent.slice(0, 12) + ')');
-          return;
-        }
-        emitSiteAction({
-          action: 'info360-post',
-          payload: {
-            platform: 'YouTube',
-            text: text.slice(0, 280),
-            media: 'none',
-            name: 'YouTube User', handle: '@youtube',
-            postId: 'cm-' + vid + '-' + Date.now(),
-            likes: 0, replies: 0, reposts: 0,
-            topic: 'コメント'
-          }
-        });
-        log('comment-submit "' + text.slice(0, 20) + '" → info360');
-      } catch (err) { log('comment submit err: ' + err.message); }
-    }, true);
+    // コメント投稿 submit 捕捉: 案A (切り離し) により info360-post 自動 emit は削除
+    //   Tree の成長 (yt-comment → __sphVideoTreeAddComment) は v7 app.js 側の postMessage 経由で継続
     // 検索フォーム submit (v3: #searchForm + #globalSearch)
     const searchForm = doc.querySelector('#searchForm');
     if (searchForm) {
